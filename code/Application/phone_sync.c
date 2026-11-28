@@ -8,16 +8,25 @@
 #include "mpu6050.h"
 #include "battery_adc.h"
 #include "settings.h"
+#include "record_store.h"
 #include <string.h>
 #include <limits.h>
 
-enum { CMD_INFO = 1, CMD_STATUS = 2, CMD_TIME = 3, CMD_GET_SETTINGS = 4, CMD_SET_SETTINGS = 5 };
+enum { CMD_INFO = 1, CMD_STATUS = 2, CMD_TIME = 3, CMD_GET_SETTINGS = 4, CMD_SET_SETTINGS = 5,
+       CMD_HISTORY = 6 };
 enum { OK = 0, BAD_LENGTH, BAD_VALUE, UNSUPPORTED, NOT_READY, IO_ERROR,
-       BUSY, SEQ_CONFLICT, REQUEST_EXPIRED, INTERNAL, TIMEOUT, CONFIG_CONFLICT };
+       BUSY, SEQ_CONFLICT, REQUEST_EXPIRED, INTERNAL, TIMEOUT, CONFIG_CONFLICT, CURSOR_EXPIRED };
 enum { DATA_UNSUPPORTED = 0, DATA_MISSING, DATA_VALID, DATA_INVALID, DATA_STALE };
-enum { IDLE = 0, EXECUTE, READBACK, SETTINGS_READBACK };
+enum { IDLE = 0, EXECUTE, READBACK, SETTINGS_READBACK, HISTORY_READBACK };
 #define SETTINGS_REPLY_BYTES 26U
 #define SETTINGS_TIMEOUT_MS 3000U
+#define HISTORY_HEADER_BYTES 16U
+#define HISTORY_RECORD_BYTES 15U
+#define HISTORY_PAGE_LIMIT 7U
+#define HISTORY_SCAN_LIMIT 32U
+#define HISTORY_TIMEOUT_MS 1500U
+_Static_assert(1U+HISTORY_HEADER_BYTES+HISTORY_RECORD_BYTES*HISTORY_PAGE_LIMIT<=BLE_PROTOCOL_MAX_PAYLOAD,
+               "History page must fit one D3 payload");
 #define TX_SLOTS 4U
 #define UTC_MIN 946684800UL
 #define UTC_MAX 4102444799UL
@@ -38,6 +47,9 @@ static bool initialized, cache_present, tx_started;
 static phone_sync_state_t state;
 static uint32_t settings_started_ms, settings_expected_generation;
 static settings_config_t settings_candidate;
+static uint8_t history_data[HISTORY_HEADER_BYTES+HISTORY_RECORD_BYTES*HISTORY_PAGE_LIMIT];
+static uint32_t history_oldest, history_end, history_cursor, history_started_ms;
+static uint8_t history_filter, history_limit, history_count, history_scanned;
 #if WATCH_F06_STATUS_SILENCE_TEST
 static bool status_silence_test, request_silenced;
 static uint32_t status_silence_deadline;
@@ -264,8 +276,104 @@ static void finish_settings(const settings_state_t *store, const settings_config
     finish(OK, data, sizeof(data), now);
 }
 
+static uint8_t history_state(record_store_state_t *store)
+{
+    watch_status_t status=record_store_get_state(store);
+    if (status!=WATCH_OK) return wire_error(status);
+    if (!store->ready) return NOT_READY;
+    if (store->busy) return BUSY;
+    if (store->readonly) return IO_ERROR;
+    return OK;
+}
+
+static void finish_history(uint32_t next,uint32_t now)
+{
+    history_data[0]=1U;
+    history_data[1]=history_filter;
+    history_data[2]=history_count;
+    history_data[3]=next==0U ? 1U : 0U;
+    put32(history_data+4U,history_oldest);
+    put32(history_data+8U,history_end);
+    put32(history_data+12U,next);
+    finish(OK,history_data,HISTORY_HEADER_BYTES+history_count*HISTORY_RECORD_BYTES,now);
+}
+
+/* 每轮至多读一条真实记录；类型不匹配也消耗扫描预算，空页可有后续游标。 */
+static void history_step(uint32_t now)
+{
+    if ((uint32_t)(now-history_started_ms)>=HISTORY_TIMEOUT_MS) {
+        finish(TIMEOUT,NULL,0U,now);return;
+    }
+    record_store_state_t store;
+    uint8_t error=history_state(&store);
+    if (error==BUSY || error==NOT_READY) {
+        return;
+    }
+    if (error!=OK) {finish(error,NULL,0U,now);return;}
+    if (store.oldest_id!=history_oldest || store.newest_id<history_end) {
+        finish(CURSOR_EXPIRED,NULL,0U,now);return;
+    }
+    uint32_t id=0U;
+    watch_status_t status=record_store_find_next(history_cursor,history_end,&id);
+    if (status==WATCH_NOT_READY) return;
+    if (status!=WATCH_OK) {finish(wire_error(status),NULL,0U,now);return;}
+    if (id==0U) {finish_history(0U,now);return;}
+    record_t record;
+    status=record_store_read(id,&record);
+    if (status==WATCH_NOT_READY) return;
+    if (status!=WATCH_OK) {finish(wire_error(status),NULL,0U,now);return;}
+    /* 类型2只有明确日界的时间才有日汇总含义，坏载荷不能默默导出。 */
+    if (record.type==RECORD_STORE_TYPE_DAILY_STEPS &&
+        (record.utc_seconds<UTC_MIN || record.utc_seconds>UTC_MAX ||
+         (record.utc_seconds!=UTC_MIN && (record.utc_seconds+28800U)%86400U!=0U))) {
+        finish(IO_ERROR,NULL,0U,now);return;
+    }
+    ++history_scanned;
+    if (history_filter==0U || record.type==history_filter) {
+        uint8_t *entry=history_data+HISTORY_HEADER_BYTES+history_count*HISTORY_RECORD_BYTES;
+        put32(entry,id);put32(entry+4U,record.utc_seconds);put32(entry+8U,record.value);
+        put16(entry+12U,record.type);entry[14]=record.utc_seconds==0U ? 0U : 1U;
+        ++history_count;
+    }
+    if (id==history_end) {finish_history(0U,now);return;}
+    history_cursor=id+1U;
+    if (history_count==history_limit || history_scanned==HISTORY_SCAN_LIMIT) {
+        uint32_t next=0U;
+        status=record_store_find_next(history_cursor,history_end,&next);
+        if (status!=WATCH_OK) {finish(wire_error(status),NULL,0U,now);return;}
+        finish_history(next,now);
+    }
+}
+
+static void begin_history(uint32_t now)
+{
+    if (request.length!=16U) {finish(BAD_LENGTH,NULL,0U,now);return;}
+    const uint8_t *p=request.payload;
+    uint32_t cursor=get32(p+4U),end=get32(p+8U),oldest=get32(p+12U);
+    bool first=cursor==0U && end==0U && oldest==0U;
+    if (p[0]!=1U || p[1]>2U || p[2]==0U || p[2]>HISTORY_PAGE_LIMIT || p[3]!=0U ||
+        (!first && (oldest==0U || cursor<oldest || cursor>end || end==UINT32_MAX))) {
+        finish(BAD_VALUE,NULL,0U,now);return;
+    }
+    record_store_state_t store;
+    uint8_t error=history_state(&store);
+    if (error!=OK) {finish(error,NULL,0U,now);return;}
+    if (!first && (oldest!=store.oldest_id || end>store.newest_id)) {
+        finish(CURSOR_EXPIRED,NULL,0U,now);return;
+    }
+    memset(history_data,0,sizeof(history_data));
+    history_filter=p[1];history_limit=p[2];history_count=history_scanned=0U;
+    history_oldest=first ? store.oldest_id : oldest;
+    history_end=first ? store.newest_id : end;
+    history_cursor=first ? store.oldest_id : cursor;
+    history_started_ms=now;
+    if (history_end==0U) {finish_history(0U,now);return;}
+    phase=HISTORY_READBACK;
+}
+
 static void execute(uint32_t now)
 {
+    if (phase==HISTORY_READBACK) {history_step(now);return;}
     if (phase == SETTINGS_READBACK) {
         settings_state_t store;
         settings_config_t config;
@@ -348,6 +456,8 @@ static void execute(uint32_t now)
         settings_expected_generation = store.valid ? store.generation + 1U : 1U;
         settings_started_ms = now;
         phase = SETTINGS_READBACK;
+    } else if (request.command == CMD_HISTORY) {
+        begin_history(now);
     } else if (request.command == CMD_TIME) {
         if (request.length != 4U) { finish(BAD_LENGTH, NULL, 0U, now); return; }
         target_utc = get32(request.payload);

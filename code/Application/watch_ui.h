@@ -32,6 +32,7 @@ watch_status_t watch_ui_get_action_status(void);
  * Flash页MENU长按启动测试区查空和自检；失败且本次开机归属明确时SOS长按清理。
  * 参数页MENU短按修改草稿计数、MENU长按提交保存、SOS短按重新读取。
  * MPU页KEY短按累加K用于PA0轮询对照；振动页切出时停止效果；BLE页只显示D3收发诊断。
+ * PPG详情保留原始通道、计数及IRQ，状态行显示光学质量，不把SIGNAL READY当成心率/血氧有效。
  * 编辑器中KEY长按仍被忽略，保存/取消返回HOME。重连保持导航位置。 */
 bool watch_ui_haptic_active(void);
 /* 查询BLE诊断页是否激活；业务协议不因页面按键发送裸文本。 */

@@ -5,6 +5,7 @@
 #include "tm6605.h"
 #include "mpu6050.h"
 #include "max30102.h"
+#include "health.h"
 #include "pedometer.h"
 #include "daily_steps.h"
 #include "activity.h"
@@ -450,12 +451,14 @@ static void draw_ppg_detail(void)
     number(26U, 40U, state.overflow_count > 9999U ? 9999U : state.overflow_count);
     text(62U, 40U, "E");
     number(74U, 40U, state.error_count > 999999U ? 999999U : state.error_count);
+    health_quality_state_t quality;
+    (void)health_quality_get_state(&quality);
     const char *signal = state.status == WATCH_TIMEOUT ? "TIMEOUT RETRY" :
         state.status == WATCH_IO_ERROR ? "IO ERROR RETRY" :
         state.status == WATCH_INVALID_DATA ? "DATA ERROR RETRY" :
         !state.ready ? "STARTING RETRY" :
         !state.sample.valid ? "WAIT RAW DATA" :
-        state.saturated ? "SATURATED" : state.low_signal ? "LOW SIGNAL" : "RAW ONLY";
+        health_quality_label(quality.phase);
     text(2U, 48U, signal);
     board_ppg_irq_state_t irq;
     watch_status_t irq_status = board_ppg_irq_get_state(&irq);

@@ -1,6 +1,6 @@
 /**
  * UI整合与菜单导航 - STM32F411CEU6
- * 版本：F06-P03-20261128-01
+ * 版本：F07-P04-20261128-01
  * 行为：
  *  - 上电三短闪后自检序列：全白/棋盘/四角标记/关屏/打开
  *  - 默认HOME（时间+会话步数+电池mV+EST百分比），MENU短按或KEY长按进功能菜单
@@ -34,6 +34,7 @@
 #include "tm6605.h"
 #include "mpu6050.h"
 #include "max30102.h"
+#include "health.h"
 #include "pedometer.h"
 #include "daily_steps.h"
 #include "activity.h"
@@ -51,7 +52,7 @@ static const char firmware_version[] = "F06-NAME-20261116-02";
 #elif WATCH_F06_STATUS_SILENCE_TEST
 static const char firmware_version[] = "F06-STALE-TEST-20261128-01";
 #else
-static const char firmware_version[] = "F06-P03-20261128-01";
+static const char firmware_version[] = "F07-P04-20261128-01";
 #endif
 
 /**
@@ -111,6 +112,7 @@ typedef struct {
     volatile board_mpu_irq_state_t mpu_irq;
     volatile watch_status_t ppg_process_status;
     volatile max30102_state_t ppg;
+    volatile health_quality_state_t ppg_quality;
     volatile watch_status_t ppg_irq_status;
     volatile board_ppg_irq_state_t ppg_irq;
     volatile watch_status_t pedometer_status;
@@ -424,7 +426,7 @@ static void motion_update_task(void *ctx)
     diag.wrist = wrist;
 }
 
-/* 原始PPG独立于页面采集；每次最多领取4个样本，不运行心率或血氧算法。 */
+/* PPG独立于页面采集；每次最多领取4个新样本并更新质量，不输出心率或血氧。 */
 static void ppg_update_task(void *ctx)
 {
     (void)ctx;
@@ -432,10 +434,16 @@ static void ppg_update_task(void *ctx)
     ppg_sample_t sample;
     for (unsigned i = 0U; i < 4U; ++i) {
         if (max30102_read(&sample) != WATCH_OK) { break; }
+        (void)health_quality_update(&sample, board_millis());
     }
     max30102_state_t state;
     max30102_get_state(&state);
     diag.ppg = state;
+    (void)health_quality_process(board_millis(),
+        state.ready && state.sample.valid && state.status == WATCH_OK);
+    health_quality_state_t quality;
+    (void)health_quality_get_state(&quality);
+    diag.ppg_quality = quality;
     board_ppg_irq_state_t irq;
     diag.ppg_irq_status = board_ppg_irq_get_state(&irq);
     diag.ppg_irq = irq;
@@ -597,6 +605,7 @@ int main(void)
     (void)mpu6050_init();
     diag.ppg_irq_status = board_ppg_irq_init();
     (void)max30102_init();
+    health_quality_init();
     (void)pedometer_reset();
     (void)wrist_wake_reset();
     (void)battery_adc_init();

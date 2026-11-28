@@ -390,6 +390,35 @@ watch_status_t record_store_read(uint32_t id,record_t *record)
     }
     return status;
 }
+watch_status_t record_store_find_next(uint32_t from_id,uint32_t through_id,uint32_t *id)
+{
+    if (id==NULL) return WATCH_INVALID_ARGUMENT;
+    *id=0U;
+    if (from_id==0U || through_id<from_id || through_id==UINT32_MAX)
+        return WATCH_INVALID_ARGUMENT;
+    if (!state.ready || state.busy) return WATCH_NOT_READY;
+    if (state.readonly) return state.load_status==WATCH_OK ? WATCH_INVALID_DATA : state.load_status;
+    for (unsigned i=0U;i<order_count;++i) {
+        const sector_t *s=&sectors[order[i]];
+        if (s->first_id>through_id) break;
+        /* 用64位上界避免末端ID附近的扇区槽号相加回绕。 */
+        if ((uint64_t)s->first_id+s->used<=from_id) continue;
+        unsigned start=from_id>s->first_id ? (unsigned)(from_id-s->first_id) : 0U;
+        if (start>=RECORDS) continue;
+        for (unsigned word=start/32U;word<4U;++word) {
+            uint32_t valid=s->valid[word];
+            if (word==start/32U) valid&=UINT32_MAX<<(start%32U);
+            if (valid==0U) continue;
+            unsigned bit=0U;
+            while ((valid&1U)==0U) {valid>>=1U;++bit;}
+            uint64_t candidate=(uint64_t)s->first_id+word*32U+bit;
+            if (candidate<=through_id) *id=(uint32_t)candidate;
+            return WATCH_OK;
+        }
+    }
+    return WATCH_OK;
+}
+
 watch_status_t record_store_get_state(record_store_state_t *result)
 {
     if (result==NULL) return WATCH_INVALID_ARGUMENT;

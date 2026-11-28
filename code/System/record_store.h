@@ -46,6 +46,11 @@ watch_status_t record_store_append(const record_t *record);
  * 顺序歧义时保留所有可校验物理副本，不承诺正常窗口容量，拒绝歧义ID。 */
 watch_status_t record_store_read(uint32_t id, record_t *record);
 
+/* F07-P04：在闭区间内按索引找最小合法ID，不发SPI；OK且*id=0表示已到末尾。
+ * 每次至多遍历1791个扇区的4个索引字及一个字的32位；不按ID缺口逐个重试。
+ * 未就绪/忙返回NOT_READY；只读/索引不完整返回错误，禁止冒充完整导出。 */
+watch_status_t record_store_find_next(uint32_t from_id, uint32_t through_id, uint32_t *id);
+
 /* 查询当前状态 */
 watch_status_t record_store_get_state(record_store_state_t *state);
 
