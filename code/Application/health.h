@@ -45,10 +45,10 @@ typedef struct {
     health_result_t result;
     health_measure_phase_t phase;
     watch_status_t status;
-    uint32_t timestamp_ms, window_ms, analyzed_windows;
+    uint32_t timestamp_ms, result_timestamp_ms, window_ms, analyzed_windows;
     uint16_t window_samples;
     float red_dc, infrared_dc, red_ac, infrared_ac, ratio, pulse_correlation;
-    bool ratio_valid, fresh;
+    bool ratio_valid, fresh, analysis_available;
 } health_measurement_state_t;
 
 watch_status_t health_measurement_get_state(health_measurement_state_t *state);

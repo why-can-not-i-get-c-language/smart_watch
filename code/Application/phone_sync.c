@@ -9,13 +9,22 @@
 #include "battery_adc.h"
 #include "settings.h"
 #include "record_store.h"
+#include "health.h"
+#include "max30102.h"
+#include "battery_service.h"
+#include "safety.h"
+#include "ota.h"
+#include <math.h>
 #include <string.h>
 #include <limits.h>
 
 enum { CMD_INFO = 1, CMD_STATUS = 2, CMD_TIME = 3, CMD_GET_SETTINGS = 4, CMD_SET_SETTINGS = 5,
-       CMD_HISTORY = 6 };
+       CMD_HISTORY = 6, CMD_HEALTH = 7, CMD_EVENTS = 8, CMD_ACK = 9,
+       CMD_EVENT_CANCEL = 10, CMD_SERVICES = 11, CMD_OTA_QUERY = 0x10,
+       CMD_OTA_BEGIN = 0x11, CMD_OTA_CHUNK = 0x12, CMD_OTA_FINISH = 0x13, CMD_OTA_ABORT = 0x14 };
 enum { OK = 0, BAD_LENGTH, BAD_VALUE, UNSUPPORTED, NOT_READY, IO_ERROR,
-       BUSY, SEQ_CONFLICT, REQUEST_EXPIRED, INTERNAL, TIMEOUT, CONFIG_CONFLICT, CURSOR_EXPIRED };
+       BUSY, SEQ_CONFLICT, REQUEST_EXPIRED, INTERNAL, TIMEOUT, CONFIG_CONFLICT, CURSOR_EXPIRED,
+       EPOCH_CHANGED, EVENT_CONFLICT, EVENT_GONE };
 enum { DATA_UNSUPPORTED = 0, DATA_MISSING, DATA_VALID, DATA_INVALID, DATA_STALE };
 enum { IDLE = 0, EXECUTE, READBACK, SETTINGS_READBACK, HISTORY_READBACK };
 #define SETTINGS_REPLY_BYTES 26U
@@ -205,6 +214,65 @@ static void finish(uint8_t error, const uint8_t *data, size_t length, uint32_t n
     phase = IDLE;
 }
 
+/* APP-06独立线上编码，不把内部枚举或C结构体直接发给手机。 */
+static void health_payload(uint8_t data[32],uint32_t now)
+{
+    memset(data,0,32U);data[0]=1U;data[1]=data[2]=DATA_MISSING;
+    data[5]=1U; /* bit0：O2是未标定估算。 */
+    put32(data+12U,UINT32_MAX);put32(data+16U,UINT32_MAX);put32(data+20U,UINT32_MAX);
+    put32(data+24U,now);
+    max30102_state_t raw;health_quality_state_t quality;health_measurement_state_t value;
+    memset(&raw,0,sizeof(raw));memset(&quality,0,sizeof(quality));memset(&value,0,sizeof(value));
+    max30102_get_state(&raw);
+    (void)health_quality_get_state(&quality);
+    (void)health_measurement_get_state(&value);
+    switch(quality.phase) {
+    case HEALTH_QUALITY_NO_CONTACT:data[3]=1U;break;
+    case HEALTH_QUALITY_WARMING:data[3]=2U;break;
+    case HEALTH_QUALITY_SATURATED:data[3]=3U;break;
+    case HEALTH_QUALITY_WEAK:data[3]=4U;break;
+    case HEALTH_QUALITY_UNSTABLE:data[3]=5U;break;
+    case HEALTH_QUALITY_READY:data[3]=6U;break;
+    case HEALTH_QUALITY_BAD_DATA:data[3]=7U;break;
+    default:data[3]=0U;break;
+    }
+    switch(value.phase) {
+    case HEALTH_MEASURE_COLLECTING:data[4]=1U;break;
+    case HEALTH_MEASURE_ANALYZING:data[4]=2U;break;
+    case HEALTH_MEASURE_READY:data[4]=3U;break;
+    case HEALTH_MEASURE_REJECTED:data[4]=4U;break;
+    default:data[4]=0U;break;
+    }
+    if(raw.ready)data[5]|=2U;
+    uint32_t age=raw.sample_count!=0U ? now-raw.sample.timestamp_ms : UINT32_MAX;
+    if(raw.sample_count!=0U)put32(data+12U,age);
+    bool invalid=raw.status==WATCH_IO_ERROR || raw.status==WATCH_INVALID_DATA || raw.status==WATCH_TIMEOUT;
+    if(invalid) {
+        data[1]=data[2]=DATA_INVALID;
+        data[3]=raw.ambient_light_overflow ? 8U : raw.status==WATCH_TIMEOUT ? 10U :
+                raw.status==WATCH_IO_ERROR ? 9U : 7U;
+    } else if(raw.sample_count!=0U && age>=200U) {
+        data[1]=data[2]=DATA_STALE;data[3]=11U;
+    } else if(raw.ready && raw.sample.valid && raw.status==WATCH_OK) {
+        data[5]|=4U;
+        uint32_t result_age=now-value.result_timestamp_ms;
+        if(value.analysis_available) {
+            put32(data+16U,result_age);put32(data+20U,result_age);
+            put32(data+28U,value.result_timestamp_ms);
+        }
+        if(quality.phase==HEALTH_QUALITY_READY && value.analysis_available && result_age<1000U) {
+            if(value.result.heart_rate_valid && isfinite(value.result.bpm) &&
+               value.result.bpm>=40.0f && value.result.bpm<=180.0f) {
+                data[1]=DATA_VALID;put16(data+6U,(uint16_t)(value.result.bpm*10.0f+0.5f));
+            }
+            if(value.result.spo2_valid && isfinite(value.result.spo2_estimate) &&
+               value.result.spo2_estimate>=70.0f && value.result.spo2_estimate<=100.0f) {
+                data[2]=DATA_VALID;put16(data+8U,(uint16_t)(value.result.spo2_estimate*100.0f+0.5f));
+            }
+        }
+    }
+}
+
 static void status_payload(uint8_t data[42], uint32_t now)
 {
     /* 整帧固定快照，未支持/无效值字段先置零，未知age为FFFFFFFF。 */
@@ -245,6 +313,17 @@ static void status_payload(uint8_t data[42], uint32_t now)
         data[19] = DATA_VALID; put16(data + 20U, battery.battery_mv);
     } else { data[19] = result == WATCH_NOT_READY ||
                        (battery.sample_count == 0U && result == WATCH_OK) ? DATA_MISSING : DATA_INVALID; }
+    battery_service_state_t estimate;memset(&estimate,0,sizeof(estimate));
+    result=battery_service_get_state(&estimate);
+    data[26]=data[19];
+    if(data[19]==DATA_VALID) {
+        data[26]=result==WATCH_OK && estimate.battery.valid ? DATA_VALID : DATA_MISSING;
+        if(data[26]==DATA_VALID)data[27]=estimate.battery.percent;
+    }
+    uint8_t health[32];health_payload(health,now);
+    data[28]=health[1];data[35]=health[2];
+    memcpy(data+29U,health+6U,2U);memcpy(data+31U,health+16U,4U);
+    memcpy(data+36U,health+8U,2U);memcpy(data+38U,health+20U,4U);
 }
 
 /* 只报告已提交缓存或明确默认值；保存中不把候选值当成成功读回。 */
@@ -371,6 +450,95 @@ static void begin_history(uint32_t now)
     phase=HISTORY_READBACK;
 }
 
+static void encode_event(uint8_t *p,const safety_event_t *event)
+{
+    put32(p,event->event_id);put32(p+4U,event->revision);put32(p+8U,event->utc_seconds);
+    put32(p+12U,event->started_ms);put32(p+16U,event->updated_ms);
+    p[20]=event->source;p[21]=event->phase;p[22]=event->flags;p[23]=0U;
+}
+
+static void finish_events(uint32_t now)
+{
+    if(request.length!=12U) {finish(BAD_LENGTH,NULL,0U,now);return;}
+    const uint8_t *p=request.payload;
+    if(p[0]!=1U || p[1]==0U || p[1]>SAFETY_PAGE_LIMIT || p[2]!=0U || p[3]!=0U) {
+        finish(BAD_VALUE,NULL,0U,now);return;
+    }
+    safety_state_t state;(void)safety_get_state(&state);
+    if(!state.epoch_ready) {finish(NOT_READY,NULL,0U,now);return;}
+    if(get32(p+4U)!=0U && get32(p+4U)!=state.boot_epoch) {finish(EPOCH_CHANGED,NULL,0U,now);return;}
+    safety_event_t page[SAFETY_PAGE_LIMIT];unsigned count=0U;uint32_t oldest=0U,newest=0U,next=0U;
+    watch_status_t result=safety_read_events(get32(p+8U),p[1],page,&count,&oldest,&newest,&next);
+    if(result!=WATCH_OK) {finish(wire_error(result),NULL,0U,now);return;}
+    if(get32(p+8U)!=0U && oldest!=0U && get32(p+8U)<oldest) {finish(EVENT_GONE,NULL,0U,now);return;}
+    uint8_t data[28U+24U*SAFETY_PAGE_LIMIT]={0};
+    data[0]=1U;data[1]=(uint8_t)count;data[2]=next==0U ? 1U : 0U;
+    put32(data+4U,state.boot_epoch);put32(data+8U,oldest);put32(data+12U,newest);
+    put32(data+16U,next);put32(data+24U,now);
+    for(unsigned i=0U;i<count;++i)encode_event(data+28U+24U*i,&page[i]);
+    finish(OK,data,28U+24U*count,now);
+}
+
+static void finish_event_action(uint32_t now,bool cancel)
+{
+    if(request.length!=16U) {finish(BAD_LENGTH,NULL,0U,now);return;}
+    const uint8_t *p=request.payload;
+    if(p[0]!=1U || p[1]!=(cancel ? 1U : 0U) || p[2]!=0U || p[3]!=0U ||
+       get32(p+4U)==0U || get32(p+8U)==0U || get32(p+12U)==0U) {
+        finish(BAD_VALUE,NULL,0U,now);return;
+    }
+    safety_action_result_t action=cancel ? safety_cancel_event(get32(p+4U),get32(p+8U),get32(p+12U)) :
+        safety_ack(get32(p+4U),get32(p+8U),get32(p+12U));
+    uint8_t error=action==SAFETY_ACTION_NOT_READY ? NOT_READY : action==SAFETY_ACTION_EPOCH_CHANGED ? EPOCH_CHANGED :
+        action==SAFETY_ACTION_CONFLICT ? EVENT_CONFLICT : action==SAFETY_ACTION_GONE ? EVENT_GONE : OK;
+    if(error!=OK) {finish(error,NULL,0U,now);return;}
+    safety_event_t event[SAFETY_PAGE_LIMIT];unsigned count;uint32_t oldest,newest,next;
+    watch_status_t result=safety_read_events(get32(p+8U),1U,event,&count,&oldest,&newest,&next);
+    if(result!=WATCH_OK || count!=1U || event[0].event_id!=get32(p+8U)) {finish(INTERNAL,NULL,0U,now);return;}
+    uint8_t data[20]={0};data[0]=1U;data[1]=event[0].phase;data[2]=event[0].flags;
+    put32(data+4U,get32(p+4U));put32(data+8U,event[0].event_id);put32(data+12U,event[0].revision);
+    put32(data+16U,event[0].updated_ms);finish(OK,data,sizeof(data),now);
+}
+
+static void finish_services(uint32_t now)
+{
+    if(request.length!=0U) {finish(BAD_LENGTH,NULL,0U,now);return;}
+    uint8_t data[32]={0};data[0]=1U;put16(data+2U,1U);put16(data+6U,BLE_PROTOCOL_MAX_PAYLOAD);
+    put32(data+8U,0xFFU); /* 设置/历史/健康/事件/ACK/取消/OTA查询/电量估算。 */
+    safety_state_t state;(void)safety_get_state(&state);
+    if(state.epoch_ready) {put32(data+12U,state.boot_epoch);put16(data+16U,1U);}
+    data[18]=SAFETY_EVENT_CAPACITY;data[19]=HISTORY_PAGE_LIMIT;
+    put16(data+20U,200U);put16(data+22U,500U);put32(data+24U,WATCH_BOOT_BASE);
+    finish(OK,data,sizeof(data),now);
+}
+
+static void finish_ota(uint32_t now)
+{
+    const uint8_t *p=request.payload;
+    if(request.command==CMD_OTA_QUERY) {
+        if(request.length!=0U) {finish(BAD_LENGTH,NULL,0U,now);return;}
+        uint8_t data[OTA_QUERY_BYTES];ota_query_payload(data);finish(OK,data,sizeof(data),now);return;
+    }
+    if(request.command==CMD_OTA_BEGIN) {
+        if(request.length!=OTA_MANIFEST_BYTES) {finish(BAD_LENGTH,NULL,0U,now);return;}
+        ota_manifest_t manifest;
+        if(ota_parse_manifest(p,request.length,&manifest)!=WATCH_OK) {finish(BAD_VALUE,NULL,0U,now);return;}
+    } else if(request.command==CMD_OTA_CHUNK) {
+        if(request.length<12U || get16(p+2U)==0U || get16(p+2U)>OTA_CHUNK_BYTES ||
+           request.length!=12U+get16(p+2U)) {finish(BAD_LENGTH,NULL,0U,now);return;}
+        uint32_t offset=get32(p+8U);
+        if(p[0]!=1U || p[1]!=0U || offset>=WATCH_APP_SIZE || get16(p+2U)>WATCH_APP_SIZE-offset ||
+           offset%4U!=0U || get16(p+2U)%4U!=0U) {finish(BAD_VALUE,NULL,0U,now);return;}
+    } else {
+        if(request.length!=8U) {finish(BAD_LENGTH,NULL,0U,now);return;}
+        if(p[0]!=1U || p[1]>(request.command==CMD_OTA_FINISH ? 1U : 0U) || p[2]!=0U || p[3]!=0U) {
+            finish(BAD_VALUE,NULL,0U,now);return;
+        }
+    }
+    /* 传输和安装能力未启用时只报不支持；不读取或改写任何Flash分区。 */
+    finish(UNSUPPORTED,NULL,0U,now);
+}
+
 static void execute(uint32_t now)
 {
     if (phase==HISTORY_READBACK) {history_step(now);return;}
@@ -414,9 +582,8 @@ static void execute(uint32_t now)
         uint8_t data[52] = {0};
         memcpy(data, uid_bytes, sizeof(uid_bytes));
         put16(data + 12U, 1U);  /* 项目核心板加模块；硬件修订号仍为未知0 */
-        /* 现有App严格拒绝bit9以上能力位，保留原字段以兼容正常连接。
-         * 参数支持通过GetSettings查询，旧固件会返回UNSUPPORTED。 */
-        put32(data + 16U, 0x1FU);
+        /* 现有App只接受bit0..8；新扩展统一由GetServices查询，不占用保留位。 */
+        put32(data + 16U, 0x1DFU); /* SESSION、电压、估算电量、HR/O2；不声明日步数。 */
         data[20] = firmware_length;
         memcpy(data + 21U, firmware_version, firmware_length);
         finish(OK, data, 21U + firmware_length, now);
@@ -424,6 +591,17 @@ static void execute(uint32_t now)
         if (request.length != 0U) { finish(BAD_LENGTH, NULL, 0U, now); return; }
         uint8_t data[42]; status_payload(data, now);
         finish(OK, data, sizeof(data), now);
+    } else if (request.command == CMD_HEALTH) {
+        if(request.length!=0U) {finish(BAD_LENGTH,NULL,0U,now);return;}
+        uint8_t data[32];health_payload(data,now);finish(OK,data,sizeof(data),now);
+    } else if(request.command==CMD_EVENTS) {
+        finish_events(now);
+    } else if(request.command==CMD_ACK || request.command==CMD_EVENT_CANCEL) {
+        finish_event_action(now,request.command==CMD_EVENT_CANCEL);
+    } else if(request.command==CMD_SERVICES) {
+        finish_services(now);
+    } else if(request.command>=CMD_OTA_QUERY && request.command<=CMD_OTA_ABORT) {
+        finish_ota(now);
     } else if (request.command == CMD_GET_SETTINGS) {
         if (request.length != 0U) { finish(BAD_LENGTH, NULL, 0U, now); return; }
         settings_state_t store;

@@ -737,12 +737,12 @@ static void draw_safety_detail(void)
         text(2U, 48U, "KEY OR SOS CANCEL");
     } else if (state.phase == SAFETY_REQUESTED) {
         text(2U, 24U, "PHONE");
-        text(38U, 24U, state.needs_phone ? "WAIT" : "UNKNOWN");
-        text(2U, 40U, "BLE NOTIFY ONLY");
+        text(38U, 24U, state.phone_received ? "RECEIVED" : "WAIT");
+        text(2U, 40U, state.epoch_ready ? "KEY/SOS CANCEL" : "PHONE NOT READY");
         text(2U, 48U, "NO DELIVERY PROOF");
     } else {
         text(2U, 40U, "SOS LONG START");
-        text(2U, 48U, "KEY HOLD BACK");
+        text(2U, 48U, state.status==WATCH_NOT_READY ? "CONNECT PHONE TO SYNC" : "KEY HOLD BACK");
     }
     text(2U, 56U, state.active ? "KEY/SOS CANCEL" : "LOCAL STATE ONLY");
 }

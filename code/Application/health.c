@@ -158,6 +158,8 @@ static void measurement_analyze(void)
     float red_mean=0.0f,ir_mean=0.0f;
     uint32_t first_time=point_times[point_head];
     uint32_t last_time=point_times[(point_head+n-1U)%MEASURE_POINTS];
+    measurement.result_timestamp_ms=last_time;
+    measurement.analysis_available=true;
     for (unsigned i=0U;i<n;++i) {
         unsigned pos=(point_head+i)%MEASURE_POINTS;
         red[i]=(float)red_points[pos];ir[i]=(float)ir_points[pos];

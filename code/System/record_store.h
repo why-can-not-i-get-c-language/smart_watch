@@ -11,6 +11,8 @@
  * 含断电/未提交间隙，表示部分汇总，不补造关机日或缺失步数。 */
 #define RECORD_STORE_TYPE_MANUAL_EVENT 1U
 #define RECORD_STORE_TYPE_DAILY_STEPS 2U
+/* 每次开机提交一个代号记录；ID作SOS事件命名空间，不属于步数或手动事件。 */
+#define RECORD_STORE_TYPE_BOOT_EPOCH 0x0100U
 
 typedef enum {
     RECORD_STORE_IDLE = 0,

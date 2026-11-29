@@ -1,6 +1,6 @@
 /**
  * UI整合与菜单导航 - STM32F411CEU6
- * 版本：F14-P03-20261129-01
+ * 版本：F16-P02-20261129-01
  * 行为：
  *  - 上电三短闪后自检序列：全白/棋盘/四角标记/关屏/打开
  *  - 默认HOME（时间+会话步数+电池mV+EST百分比），MENU短按或KEY长按进功能菜单
@@ -53,7 +53,7 @@ static const char firmware_version[] = "F06-NAME-20261116-02";
 #elif WATCH_F06_STATUS_SILENCE_TEST
 static const char firmware_version[] = "F06-STALE-TEST-20261128-01";
 #else
-static const char firmware_version[] = "F14-P03-20261129-01";
+static const char firmware_version[] = "F16-P02-20261129-01";
 #endif
 
 /**
@@ -446,7 +446,7 @@ static void motion_update_task(void *ctx)
     diag.wrist = wrist;
 }
 
-/* PPG独立于页面采集；每次最多领取4个新样本并更新质量，不输出心率或血氧。 */
+/* PPG独立于页面采集；每次最多领取4个新样本，更新质量及软件估算。 */
 static void ppg_update_task(void *ctx)
 {
     (void)ctx;
