@@ -9,7 +9,9 @@ private const val MAX_FRAME_BYTES = HEADER_BYTES + D3_MAX_PAYLOAD + CRC_BYTES
 internal const val D3_MIN_UTC = 946684800L
 internal const val D3_MAX_UTC = 4102444799L
 
-internal enum class D3Command(val wire: Int) { INFO(1), STATUS(2), SET_TIME(3) }
+internal enum class D3Command(val wire: Int) {
+    INFO(1), STATUS(2), SET_TIME(3), GET_SETTINGS(4), SET_SETTINGS(5), GET_HISTORY(6), GET_SERVICES(11),
+}
 
 internal data class D3Frame(
     val response: Boolean,
@@ -39,13 +41,13 @@ internal data class D3Frame(
 private fun crc(bytes: ByteArray, length: Int) = CRC32().apply { update(bytes, 0, length) }.value
 
 private fun ByteArray.octet(offset: Int) = this[offset].toInt() and 0xff
-private fun ByteArray.littleEndian(offset: Int, width: Int): Long {
+internal fun ByteArray.littleEndian(offset: Int, width: Int): Long {
     var value = 0L
     repeat(width) { value = value or (octet(offset + it).toLong() shl (8 * it)) }
     return value
 }
 
-private fun ByteArray.putLittleEndian(offset: Int, value: Long, width: Int) {
+internal fun ByteArray.putLittleEndian(offset: Int, value: Long, width: Int) {
     repeat(width) { this[offset + it] = (value ushr (8 * it)).toByte() }
 }
 
@@ -120,11 +122,13 @@ internal class D3DeviceError(val code: Int) : IllegalStateException(
         8 -> "请求已过期"
         9 -> "手表内部错误"
         10 -> "手表操作超时"
+        11 -> "手表设置已被修改，请核对读回值"
+        12 -> "历史快照已失效，请重新读取"
         else -> "未知手表错误（$code）"
     },
 )
 
-private fun ByteArray.checkReply() {
+internal fun ByteArray.checkReply() {
     require(isNotEmpty()) { "应答缺少结果码" }
     val code = octet(0)
     if (code != 0) {

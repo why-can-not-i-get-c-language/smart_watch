@@ -87,6 +87,8 @@ internal class D3Client(
     suspend fun request(
         command: D3Command,
         fault: D3Fault = D3Fault.NONE,
+        attempts: Int = 3,
+        attemptTimeoutMs: Long = responseTimeoutMs,
         payloadAtSend: (D3Timestamp) -> ByteArray = { byteArrayOf() },
     ): D3Reply {
         check(!needsIdentity && pending == null)
@@ -102,7 +104,7 @@ internal class D3Client(
         val operation = Pending(frame, reply, fault)
         pending = operation
         try {
-            repeat(3) { attempt ->
+            repeat(attempts) { attempt ->
                 operation.attempt = attempt
                 val outgoing = if (fault == D3Fault.DISCONNECT_AFTER_FIRST_CHUNK) encoded.serialChunkAt(0) else encoded
                 trace("TX ${command.name} · session ${session.toString(16)} · seq ${frame.sequence} · 尝试 ${attempt + 1} · ${outgoing.size} B")
@@ -111,8 +113,8 @@ internal class D3Client(
                     testDisconnect?.invoke("故障演练：${fault.label}，已关闭 BLE 连接")
                     throw D3WriteFailed()
                 }
-                var received = withTimeoutOrNull(responseTimeoutMs) { reply.await() }
-                if (attempt < 2) {
+                var received = withTimeoutOrNull(attemptTimeoutMs) { reply.await() }
+                if (attempt + 1 < attempts) {
                     while (received == null) {
                         val remaining = reader.remainingMillis(clock().elapsedMs)
                         if (remaining == 0L) break

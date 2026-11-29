@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 private const val LIVE_SNAPSHOT_MAX_AGE_MS = 45_000L
 
@@ -28,12 +30,28 @@ internal class D3Watch(
     unconfirmedBeforeConnect: Boolean,
     private val onUnconfirmedChanged: (Boolean) -> Unit,
     val diagnostics: D3CalibrationDiagnostics? = null,
+    private val featureStore: D3FeatureStore = D3FeatureStore(),
 ) {
     private var job: Job? = null
     private var connected = true
     private var initialized = false
     private var unconfirmed = unconfirmedBeforeConnect
     private var rawUsed = false
+    private var servicesProbed = false
+    private var services: D3Services? = null
+    private var settingsOwner: String? = null
+    var reminderSettings by mutableStateOf<D3ReminderSettings?>(null)
+        private set
+    var settingsSupported by mutableStateOf<Boolean?>(null)
+        private set
+    var settingsMessage by mutableStateOf("请先读取手表设置")
+        private set
+    val settingsConfirmationRequired: Boolean
+        get() = identity?.uid?.let { featureStore.unconfirmedSettings.containsKey(it) } == true
+    var historySupported by mutableStateOf<Boolean?>(null)
+        private set
+    var historyLoading by mutableStateOf(false)
+        private set
     var busy by mutableStateOf(false)
         private set
     var identity by mutableStateOf<D3Identity?>(null)
@@ -93,6 +111,8 @@ internal class D3Watch(
         if (identity != null && !client.needsIdentity) return
         identity = null
         if (!keepSnapshot) snapshot = null
+        servicesProbed = false
+        services = null
         client.newSession()
         message = "正在读取设备信息"
         val reply = client.request(D3Command.INFO)
@@ -175,6 +195,163 @@ internal class D3Watch(
             }
         }
     }
+
+    fun loadReminderSettings() {
+        val uid = identity?.uid ?: return
+        perform(keepSnapshotOnFailure = true) {
+            settingsMessage = "正在读取手表提醒设置"
+            try {
+                val current = readReminderSettings(uid)
+                val pending = featureStore.unconfirmedSettings.remove(uid)
+                settingsMessage = when {
+                    pending == null -> "已读取手表设置"
+                    pending == current.values -> "已读回，上次提交值与手表一致"
+                    else -> "已读回，手表值与上次提交不同，请核对"
+                }
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                settingsMessage = featureError(error, D3Command.GET_SETTINGS)
+            }
+        }
+    }
+
+    fun saveReminderSettings(values: D3ReminderValues) {
+        val uid = identity?.uid ?: return
+        val baseline = reminderSettings?.takeIf { settingsOwner == uid } ?: return
+        if ((values == baseline.values && baseline.persistedFlags == 3) || values.delaySeconds !in baseline.delay || values.activityMinutes !in baseline.activity ||
+            featureStore.unconfirmedSettings.containsKey(uid)) return
+        perform(keepSnapshotOnFailure = true) {
+            settingsMessage = "正在保存，请等待手表回读"
+            var commitAcknowledged = false
+            try {
+                prepareExtension(uid)
+                featureStore.unconfirmedSettings[uid] = values
+                val committed = d3ReminderSettings(client.request(
+                    D3Command.SET_SETTINGS, attempts = 1, attemptTimeoutMs = 4_500L,
+                ) { baseline.writePayload(values) }.payload)
+                commitAcknowledged = true
+                val confirmed = readReminderSettings(uid)
+                featureStore.unconfirmedSettings.remove(uid)
+                settingsMessage = if (committed == confirmed && confirmed.values == values && confirmed.persistedFlags == 3) {
+                    "已保存 · 独立回读一致"
+                } else {
+                    "读回与提交不一致，请核对手表设置"
+                }
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                val rejected = !commitAcknowledged && error is D3DeviceError && error.code in listOf(1, 2, 3, 6, 11)
+                if (rejected) featureStore.unconfirmedSettings.remove(uid)
+                settingsMessage = if (featureStore.unconfirmedSettings.containsKey(uid)) {
+                    "保存结果待确认，请先读取手表设置"
+                } else {
+                    error.message ?: "保存失败"
+                }
+                if (rejected && error.code == 11) {
+                    try {
+                        readReminderSettings(uid)
+                        settingsMessage = "手表设置已被修改，已读回当前值，请核对后再保存"
+                    } catch (readError: RuntimeException) {
+                        if (readError is CancellationException) throw readError
+                        reminderSettings = null
+                        settingsMessage = "设置有冲突，当前值读取失败，请重试读取"
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun readReminderSettings(uid: String): D3ReminderSettings =
+        readExtension(uid, D3Command.GET_SETTINGS) { d3ReminderSettings(it) }.also {
+            settingsOwner = uid
+            reminderSettings = it
+            settingsSupported = true
+        }
+
+    fun readHistory(filter: D3HistoryFilter, restart: Boolean = false) {
+        val device = identity ?: return
+        if (!canRefresh || historySupported == false) return
+        val existing = featureStore.history?.takeIf { it.device.uid == device.uid && it.filter == filter }
+        if (!restart && existing?.let { it.complete || it.expired } == true) return
+        val read = existing?.takeUnless { restart } ?: D3HistoryRead(device, filter)
+        featureStore.history = read
+        perform(keepSnapshotOnFailure = true) {
+            historyLoading = true
+            read.message = "正在查询手表历史"
+            try {
+                while (!read.complete) {
+                    val cursor = read.position
+                    val page = readExtension(device.uid, D3Command.GET_HISTORY, payload = {
+                        d3HistoryRequest(filter, cursor, services?.historyPageLimit ?: 7)
+                    }) {
+                        d3HistoryPage(it, filter, cursor, services?.historyPageLimit ?: 7)
+                    }
+                    historySupported = true
+                    read.accept(page)
+                    yield()
+                }
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) {
+                    read.message = "历史读取已暂停，可继续"
+                    throw error
+                }
+                if (error is D3DeviceError && error.code == 12) read.expired = true
+                read.message = featureError(error, D3Command.GET_HISTORY)
+            } finally {
+                historyLoading = false
+            }
+        }
+    }
+
+    fun pauseHistory() {
+        if (historyLoading) job?.cancel()
+    }
+
+    private fun featureError(error: RuntimeException, command: D3Command): String {
+        if (error is D3DeviceError && error.code == 3) {
+            if (command == D3Command.GET_SETTINGS) settingsSupported = false else historySupported = false
+            return "当前手表固件不支持此功能"
+        }
+        return error.message ?: "请求失败，请重试"
+    }
+
+    private suspend fun prepareExtension(uid: String) {
+        if (rawUsed) waitForQuietLink()
+        ensureIdentity(keepSnapshot = true)
+        check(identity?.uid == uid) { "手表身份已变化，请重新打开功能" }
+    }
+
+    private suspend fun <T> readExtension(
+        uid: String,
+        command: D3Command,
+        payload: () -> ByteArray = { byteArrayOf() },
+        decode: (ByteArray) -> T,
+    ): T = withTimeoutOrNull(20_000L) {
+        suspend fun read(): T {
+            prepareExtension(uid)
+            if (!servicesProbed) {
+                services = try {
+                    d3Services(client.request(D3Command.GET_SERVICES).payload)
+                } catch (error: D3DeviceError) {
+                    if (error.code != 3) throw error
+                    null
+                }
+                servicesProbed = true
+                // GetServices may have consumed the last sequence of this session.
+                prepareExtension(uid)
+            }
+            if (services?.supports(command) == false) throw D3DeviceError(3)
+            return decode(client.request(command) { payload() }.payload)
+        }
+        try {
+            read()
+        } catch (error: D3DeviceError) {
+            if (error.code != 4) throw error
+            identity = null
+            prepareExtension(uid)
+            queryStatus(keepSnapshot = true)
+            read()
+        }
+    } ?: throw D3ResponseTimeout()
 
     fun beforeRawOperation(): Boolean {
         if (!canRefresh) return false

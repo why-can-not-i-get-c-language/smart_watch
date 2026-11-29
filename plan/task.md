@@ -122,6 +122,12 @@
 
 自动状态读取失败时，Android 保留最后成功读回的快照及接收时间。超过 45 秒显示「数据已过期」，当前数据 CSV 不可用，收到新状态回复后恢复。手动读取失败清空快照并提示原因。使用 F06-STALE-TEST-20261128-01 验收保持蓝牙连接时的静默和恢复，记录实际手机、固件及结果。参见 [固件联测交接](https://github.com/why-can-not-i-get-c-language/smart_watch/blob/9ff5bebec6dbd8d1175a40838d36b82db3905e32/plan/task.md#L121-L125)。
 
+### APP-04 / APP-05 真表入口（Android 1.8.20）
+
+手机在设备详情增加提醒设置及历史记录。设置使用设备范围与 generation，成功后新序号回读。提交结果未知时要求先读回，避免重新发送写入。历史保留同一设备的筛选、快照及游标，支持重连续读，完整历史 CSV 与当前状态 CSV 分开。
+
+优先查询 GetServices。旧固件返回不支持时分别探测 GetSettings 和 GetHistory。自动只读业务遇到 04，在有限时间内重建会话并重试一次。实机验收覆盖旧固件不支持、保存与重启、冲突、空页、重连续读、覆盖失效和 CSV。[固件交接与报文](https://github.com/why-can-not-i-get-c-language/smart_watch/blob/c4a8467e001beb66b4f71fabbfb4ce2822aab06a/plan/task.md#L338-L474)
+
 ## 双方交付与联调边界
 
 手机端负责人交付Android工程、可安装APK、对应源码版本、支持的系统范围及尚未支持的接口；手表端提供对应固件版本、真实BLE通道参数、双方确认的帧与载荷定义、可复算的收发样例和功能状态。样例作为本节正式接口说明维护，不另留临时测试报告。

@@ -52,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -64,6 +65,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,6 +95,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
     private data class Service(val uuid: String, val characteristics: List<String>)
     private data class Selection(val address: String, val savedName: String? = null)
 
+    private val featureStore = ViewModelProvider(activity)[D3FeatureStore::class.java]
     private val handler = Handler(Looper.getMainLooper())
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
     private val adapter get() = activity.getSystemService(BluetoothManager::class.java)?.adapter
@@ -182,10 +185,29 @@ internal class BleIntegration(private val activity: ComponentActivity) {
         }
         val listState = rememberLazyListState()
         val current = selection
-        BackHandler(enabled = showingDetails) { returnToResults() }
+        var page by rememberSaveable { mutableStateOf<D3DetailPage?>(null) }
+        val returnToDetails = {
+            if (page == D3DetailPage.HISTORY) d3Watch?.pauseHistory()
+            page = null
+        }
+        BackHandler(enabled = showingDetails) {
+            if (page != null) returnToDetails() else returnToResults()
+        }
         Scaffold { padding ->
             if (showingDetails && current != null) {
                 val selected = peripheral(current.address)
+                val reconnect = { connect(current.address, selected?.device) }
+                when (page) {
+                    D3DetailPage.SETTINGS -> {
+                        D3ReminderScreen(d3Watch, connectingOrConnected, reconnect, returnToDetails, Modifier.padding(padding))
+                        return@Scaffold
+                    }
+                    D3DetailPage.HISTORY -> {
+                        D3HistoryScreen(d3Watch, featureStore, connectingOrConnected, reconnect, returnToDetails, Modifier.padding(padding))
+                        return@Scaffold
+                    }
+                    null -> Unit
+                }
                 Column(
                     Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -212,7 +234,20 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                             Text(if (BuildConfig.D3_FAULT_INJECTION) "连接并发现 GATT 服务" else "连接手表")
                         }
                     }
-                    d3Watch?.let { D3WatchPanel(it) }
+                    d3Watch?.let { watch ->
+                        OutlinedButton(
+                            enabled = connectingOrConnected && watch.identity != null && watch.settingsSupported != false,
+                            onClick = { page = D3DetailPage.SETTINGS },
+                        ) { Text("提醒设置") }
+                        OutlinedButton(
+                            enabled = connectingOrConnected && watch.identity != null && watch.historySupported != false,
+                            onClick = { page = D3DetailPage.HISTORY },
+                        ) { Text("历史记录") }
+                        if (watch.settingsSupported == false || watch.historySupported == false) {
+                            Text("当前手表固件不支持部分扩展功能")
+                        }
+                        D3WatchPanel(watch)
+                    }
                     if (BuildConfig.D3_FAULT_INJECTION) {
                         serialChannel?.let { channel ->
                             key(channel) { BleSerialPanel(channel, d3Watch) }
@@ -699,7 +734,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                 val watch = D3Watch(activity.lifecycleScope, client, { channel.ready && !channel.busy },
                     address in unconfirmedTime, { pending ->
                         if (pending) unconfirmedTime.add(address) else unconfirmedTime.remove(address)
-                    }, diagnostics = d3Diagnostics)
+                    }, diagnostics = d3Diagnostics, featureStore = featureStore)
                 d3Watch = watch
                 channel.onReady = watch::transportReady
                 channel.onReceived = client::receive

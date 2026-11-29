@@ -10,6 +10,8 @@ internal suspend fun checkOfflineInterfaces(report: (String) -> Unit) {
     report("D3 样例通过 · 连接后自动校时及新序号读回")
     report("LIVE-05 通过 · 自动刷新超时保留快照 · 45 秒过期 · 新应答恢复")
     if (BuildConfig.D3_FAULT_INJECTION) checkOfflineD3Faults(report)
+    checkOfflineD3Features()
+    report("APP-04/05 真表协议离线通过 · 设置独立回读 · 空页与重连续读 · 历史 CSV")
     val device = OfflineWatchSession()
     val repository = WatchRepository(device, timeoutMillis = 1_000)
     try {
