@@ -27,6 +27,7 @@ static void invalidate(void)
     memset(&current.sample, 0, sizeof(current.sample));
     current.low_signal = false;
     current.saturated = false;
+    current.ambient_light_overflow = false;
     queue_head = queue_count = pending_samples = 0U;
 }
 
@@ -41,6 +42,13 @@ static watch_status_t fail(watch_status_t status, uint32_t now_ms)
     current.actual_rate_millihz = 0U;
     phase = PPG_RETRY;
     phase_started_ms = now_ms;
+    return status;
+}
+
+static watch_status_t fail_ambient_light(uint32_t now_ms)
+{
+    watch_status_t status = fail(WATCH_INVALID_DATA, now_ms);
+    current.ambient_light_overflow = true;
     return status;
 }
 
@@ -207,8 +215,8 @@ watch_status_t max30102_process(uint32_t now_ms)
             return fail(WATCH_INVALID_DATA, now_ms);
         }
         if ((data[0] & 0x20U) != 0U) {
-            /* 环境光抵消溢出不作为当前有效数据继续使用，重新开始配置。 */
-            return fail(WATCH_INVALID_DATA, now_ms);
+            /* 环境光抵消到上限时清除旧值并重配；保留原因供UI提示。 */
+            return fail_ambient_light(now_ms);
         }
         if (available == 0U) { return WATCH_NOT_READY; }
         pending_samples = available > PPG_BATCH_SIZE ? PPG_BATCH_SIZE : available;
@@ -242,6 +250,7 @@ watch_status_t max30102_process(uint32_t now_ms)
         rate_samples += count;
         current.low_signal = current.sample.red < 5000U && current.sample.infrared < 5000U;
         current.saturated = current.sample.red >= 0x3FFF0U || current.sample.infrared >= 0x3FFF0U;
+        current.ambient_light_overflow = false;
         current.status = WATCH_OK;
         uint32_t elapsed = read_started_ms - rate_started_ms;
         if (elapsed >= 1000U) {

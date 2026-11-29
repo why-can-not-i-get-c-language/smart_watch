@@ -32,6 +32,28 @@ watch_status_t health_quality_process(uint32_t now_ms, bool sensor_available);
 watch_status_t health_quality_get_state(health_quality_state_t *state);
 const char *health_quality_label(health_quality_phase_t phase);
 
-/* F13-P03/F14尚未实现，输出心率/血氧明确无效，不把质量READY当成测量值。 */
+typedef enum {
+    HEALTH_MEASURE_NO_SIGNAL = 0,
+    HEALTH_MEASURE_COLLECTING,
+    HEALTH_MEASURE_ANALYZING,
+    HEALTH_MEASURE_READY,
+    HEALTH_MEASURE_REJECTED
+} health_measure_phase_t;
+
+/* 算法输出使用固定窗口和软件阈值；SpO2仅为未标定估算，不代表医学测量。 */
+typedef struct {
+    health_result_t result;
+    health_measure_phase_t phase;
+    watch_status_t status;
+    uint32_t timestamp_ms, window_ms, analyzed_windows;
+    uint16_t window_samples;
+    float red_dc, infrared_dc, red_ac, infrared_ac, ratio, pulse_correlation;
+    bool ratio_valid, fresh;
+} health_measurement_state_t;
+
+watch_status_t health_measurement_get_state(health_measurement_state_t *state);
+const char *health_measurement_label(health_measure_phase_t phase);
+
+/* 兼容单入口：主循环已经先调用quality_update时不要再次喂同一原始样本。 */
 watch_status_t health_update(const ppg_sample_t *sample, health_result_t *result);
 #endif

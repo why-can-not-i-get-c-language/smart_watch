@@ -1,6 +1,6 @@
 /**
  * UI整合与菜单导航 - STM32F411CEU6
- * 版本：F07-P04-20261128-01
+ * 版本：F14-P03-20261129-01
  * 行为：
  *  - 上电三短闪后自检序列：全白/棋盘/四角标记/关屏/打开
  *  - 默认HOME（时间+会话步数+电池mV+EST百分比），MENU短按或KEY长按进功能菜单
@@ -44,6 +44,7 @@
 #include "settings.h"
 #include "record_store.h"
 #include "reminder.h"
+#include "safety.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -52,7 +53,7 @@ static const char firmware_version[] = "F06-NAME-20261116-02";
 #elif WATCH_F06_STATUS_SILENCE_TEST
 static const char firmware_version[] = "F06-STALE-TEST-20261128-01";
 #else
-static const char firmware_version[] = "F07-P04-20261128-01";
+static const char firmware_version[] = "F14-P03-20261129-01";
 #endif
 
 /**
@@ -113,6 +114,7 @@ typedef struct {
     volatile watch_status_t ppg_process_status;
     volatile max30102_state_t ppg;
     volatile health_quality_state_t ppg_quality;
+    volatile health_measurement_state_t ppg_measurement;
     volatile watch_status_t ppg_irq_status;
     volatile board_ppg_irq_state_t ppg_irq;
     volatile watch_status_t pedometer_status;
@@ -124,6 +126,8 @@ typedef struct {
     volatile watch_status_t battery_service_status;
     volatile battery_service_state_t battery_service;
     volatile reminder_state_t reminder;
+    volatile watch_status_t safety_status;
+    volatile safety_state_t safety;
 } diag_state_t;
 
 static volatile diag_state_t diag = {0};
@@ -302,6 +306,7 @@ static void button_poll_task(void *ctx)
 
         /* 原始诊断已统计；唤醒手势在UI及振动命令分发前统一消费。 */
         events = watch_ui_filter_buttons(events, now);
+        events = safety_filter_buttons(events, now, watch_ui_safety_start_allowed());
         if (events == 0U) { return; }
         /* 导航和详情功能由UI负责；本分发点独占振动命令。 */
         bool was_haptic = watch_ui_haptic_active();
@@ -323,6 +328,21 @@ static void button_poll_task(void *ctx)
         } else if (!watch_ui_haptic_active()) {
             diag.rtc_control_status = watch_ui_get_action_status();
         }
+    }
+}
+
+/* SOS倒计时独立推进，不依赖是否有按键事件；完成时只进入WAIT PHONE状态。 */
+static void safety_update_task(void *ctx)
+{
+    (void)ctx;
+    uint32_t now = board_millis();
+    safety_state_t before, after;
+    (void)safety_get_state(&before);
+    diag.safety_status = safety_process(now);
+    (void)safety_get_state(&after);
+    diag.safety = after;
+    if (before.phase != SAFETY_REQUESTED && after.phase == SAFETY_REQUESTED) {
+        watch_ui_wake(now);
     }
 }
 
@@ -444,6 +464,9 @@ static void ppg_update_task(void *ctx)
     health_quality_state_t quality;
     (void)health_quality_get_state(&quality);
     diag.ppg_quality = quality;
+    health_measurement_state_t measurement;
+    (void)health_measurement_get_state(&measurement);
+    diag.ppg_measurement = measurement;
     board_ppg_irq_state_t irq;
     diag.ppg_irq_status = board_ppg_irq_get_state(&irq);
     diag.ppg_irq = irq;
@@ -559,6 +582,7 @@ int main(void)
     if (buttons_status != WATCH_OK) {
         fault_blink();
     }
+    safety_init();
 
 #if WATCH_BLE_NAME_SETUP
     /* 专用配置路径不启动普通透传任务；每次开机仅确认一次，失败不自动重发。 */
@@ -643,6 +667,8 @@ int main(void)
 
         /* 按键轮询：每5ms调用一次 */
         {.period_ms = 5, .last_ms = startup_baseline, .callback = button_poll_task, .context = NULL},
+        /* SOS倒计时：放在按键轮询之后，让截止时刻的取消优先于请求阶段。 */
+        {.period_ms = 5, .last_ms = startup_baseline, .callback = safety_update_task, .context = NULL},
 
         /* RTC诊断：每500ms读取真实日历 */
         {.period_ms = 500, .last_ms = startup_baseline, .callback = rtc_update_task, .context = NULL},

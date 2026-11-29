@@ -13,7 +13,7 @@ typedef struct {
     /* 包含溢出计数读数和主动丢弃的FIFO样本；饱和计数只能给出下界。 */
     uint32_t lost_samples_lower_bound, queue_drops;
     uint32_t actual_rate_millihz;
-    bool rate_valid, low_signal, saturated;
+    bool rate_valid, low_signal, saturated, ambient_light_overflow;
 } max30102_state_t;
 watch_status_t max30102_init(void);
 watch_status_t max30102_process(uint32_t now_ms);

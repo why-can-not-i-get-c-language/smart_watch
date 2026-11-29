@@ -20,6 +20,7 @@
 #include "settings.h"
 #include "record_store.h"
 #include "reminder.h"
+#include "safety.h"
 #include <string.h>
 #include <math.h>
 
@@ -53,7 +54,7 @@ typedef enum { EDIT_YEAR=0, EDIT_MONTH, EDIT_DAY, EDIT_HOUR, EDIT_MINUTE, EDIT_S
 
 /* 导航层级与选项，不影响现有ui_phase_t状态机。 */
 typedef enum { NAV_HOME=0, NAV_FUNCTION_MENU, NAV_TOOLS_MENU, NAV_DETAIL } nav_level_t;
-typedef enum { FUNC_STEPS=0, FUNC_HISTORY, FUNC_REMINDER, FUNC_ACTIVITY, FUNC_TOOLS, FUNC_COUNT } function_item_t;
+typedef enum { FUNC_STEPS=0, FUNC_HISTORY, FUNC_REMINDER, FUNC_ACTIVITY, FUNC_SOS, FUNC_TOOLS, FUNC_COUNT } function_item_t;
 typedef enum { TOOL_BAT=0, TOOL_PPG, TOOL_MPU, TOOL_WRIST, TOOL_BLE, TOOL_HAPTIC, TOOL_PARAMETERS, TOOL_FLASH, TOOL_COUNT } tool_item_t;
 
 static uint8_t frame[SSD1306_FRAME_SIZE];
@@ -447,13 +448,24 @@ static void draw_ppg_detail(void)
     }
     text(2U, 32U, "N");
     number(14U, 32U, state.sample_count > 999999U ? 999999U : state.sample_count);
+    health_measurement_state_t measurement;
+    (void)health_measurement_get_state(&measurement);
+    text(62U, 32U, "HR");
+    if (measurement.result.heart_rate_valid) {
+        number(80U, 32U, (uint32_t)(measurement.result.bpm + 0.5f));
+    } else { text(80U, 32U, "--"); }
     text(2U, 40U, "OVF");
     number(26U, 40U, state.overflow_count > 9999U ? 9999U : state.overflow_count);
     text(62U, 40U, "E");
     number(74U, 40U, state.error_count > 999999U ? 999999U : state.error_count);
+    text(98U, 40U, "O2");
+    if (measurement.result.spo2_valid) {
+        number(110U, 40U, (uint32_t)(measurement.result.spo2_estimate + 0.5f));
+    } else { text(110U, 40U, "--"); }
     health_quality_state_t quality;
     (void)health_quality_get_state(&quality);
-    const char *signal = state.status == WATCH_TIMEOUT ? "TIMEOUT RETRY" :
+    const char *signal = state.ambient_light_overflow ? "TOO MUCH LIGHT" :
+        state.status == WATCH_TIMEOUT ? "TIMEOUT RETRY" :
         state.status == WATCH_IO_ERROR ? "IO ERROR RETRY" :
         state.status == WATCH_INVALID_DATA ? "DATA ERROR RETRY" :
         !state.ready ? "STARTING RETRY" :
@@ -672,7 +684,7 @@ static void draw_function_menu(void)
 {
     text(2U, 0U, "MENU K HOLD HOME");
     text(2U, 8U, "KEY NEXT SOS PREV");
-    static const char *items[] = {"STEPS", "HISTORY", "REMINDER", "ACTIVITY", "TOOLS"};
+    static const char *items[] = {"STEPS", "HISTORY", "REMINDER", "ACTIVITY", "SOS", "TOOLS"};
     if (function_selection < function_scroll_offset) function_scroll_offset = function_selection;
     else if (function_selection >= function_scroll_offset + 4U) function_scroll_offset = function_selection - 3U;
     for (unsigned i = function_scroll_offset; i < FUNC_COUNT && i < function_scroll_offset + 4U; ++i) {
@@ -708,6 +720,31 @@ static void draw_activity_detail(void)
     text(2U, 48U, st.test_active ? "TEST 15 SEC" : "KEY +5 MENU ON OFF");
     text(2U, 56U, st.store_phase == REMINDER_STORE_ERROR ? "KEEP DATA SOS READ" :
         activity_action_status != WATCH_OK ? "BUSY SOS HOLD READ" : "MH SAVE SOS HOLD READ");
+}
+
+static void draw_safety_detail(void)
+{
+    safety_state_t state;
+    (void)safety_get_state(&state);
+    text(2U, 0U, "SOS K HOLD BACK");
+    text(2U, 8U, "EVENT"); number(38U, 8U, state.event_id);
+    text(2U, 16U, "STATE"); text(38U, 16U, safety_label(state.phase));
+    if (state.phase == SAFETY_COUNTDOWN) {
+        text(2U, 24U, "LEFT");
+        number(38U, 24U, (state.countdown_remaining_ms + 999U) / 1000U);
+        text(56U, 24U, "SEC");
+        text(2U, 40U, "SOS LONG START");
+        text(2U, 48U, "KEY OR SOS CANCEL");
+    } else if (state.phase == SAFETY_REQUESTED) {
+        text(2U, 24U, "PHONE");
+        text(38U, 24U, state.needs_phone ? "WAIT" : "UNKNOWN");
+        text(2U, 40U, "BLE NOTIFY ONLY");
+        text(2U, 48U, "NO DELIVERY PROOF");
+    } else {
+        text(2U, 40U, "SOS LONG START");
+        text(2U, 48U, "KEY HOLD BACK");
+    }
+    text(2U, 56U, state.active ? "KEY/SOS CANCEL" : "LOCAL STATE ONLY");
 }
 
 static void draw_reminder_detail(void)
@@ -852,6 +889,8 @@ static void draw(uint32_t now_ms)
             draw_reminder_detail();
         } else if (function_selection == FUNC_ACTIVITY) {
             draw_activity_detail();
+        } else if (function_selection == FUNC_SOS) {
+            draw_safety_detail();
         } else if (function_selection == FUNC_TOOLS) {
             if (tool_selection == TOOL_BAT) { draw_battery_detail(); }
             else if (tool_selection == TOOL_PPG) { draw_ppg_detail(); }
@@ -1102,6 +1141,9 @@ void watch_ui_notify_button(uint32_t event, uint32_t now_ms)
             }
             action_status = activity_action_status;
             last_refresh_ms = now_ms - 1000U;
+            return;
+        } else if (function_selection == FUNC_SOS) {
+            /* SOS长按由safety_filter_buttons消费，详情页只负责显示状态。 */
             return;
         } else if (function_selection == FUNC_STEPS) {
             if ((event & BUTTON_MENU_SHORT) != 0U && (event & BUTTON_MENU_LONG) == 0U &&
@@ -1385,4 +1427,10 @@ bool watch_ui_ble_active(void)
 {
     return phase == UI_NORMAL && nav_level == NAV_DETAIL &&
            function_selection == FUNC_TOOLS && tool_selection == TOOL_BLE;
+}
+
+bool watch_ui_safety_start_allowed(void)
+{
+    return phase == UI_NORMAL && nav_level == NAV_DETAIL &&
+           function_selection == FUNC_SOS;
 }

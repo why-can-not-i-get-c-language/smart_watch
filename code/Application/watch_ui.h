@@ -37,6 +37,8 @@ watch_status_t watch_ui_get_action_status(void);
 bool watch_ui_haptic_active(void);
 /* 查询BLE诊断页是否激活；业务协议不因页面按键发送裸文本。 */
 bool watch_ui_ble_active(void);
+/* 只有进入SOS详情页后，长按SOS才允许发起一次本地倒计时。 */
+bool watch_ui_safety_start_allowed(void);
 /* 过滤按键事件：首次唤醒完整按键手势被消费，返回0掩码；之后恢复过滤后掩码。
  * 同帧RELEASE|SHORT组合吞掉，已被blocked的键释放时清blocked标志。
  * 不做I2C访问，仅跟踪各键down/blocked状态。 */
