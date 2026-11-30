@@ -132,9 +132,13 @@ internal fun FallSosScreen(
                     if (id != null && model.callStage == SosCallStage.DIALING) {
                         Text("剩余 ${model.callSeconds} 秒")
                         OutlinedButton(enabled = model.canSimulateCallResult,
-                            onClick = { model.simulateCallResult(id, index, answered = true) }) { Text("模拟对方接听") }
+                            onClick = { model.simulateCallResult(id, index, SosDialOutcome.ANSWERED) }) { Text("模拟对方接听") }
+                        OutlinedButton(enabled = model.canSimulateCallResult,
+                            onClick = { model.simulateCallResult(id, index, SosDialOutcome.REJECTED) }) { Text("模拟接通前拒接") }
                         OutlinedButton(enabled = model.canSimulateCallResult && !model.locating,
-                            onClick = { model.simulateCallResult(id, index, answered = false) }) { Text("跳到 30 秒未接（模拟）") }
+                            onClick = { model.simulateCallResult(id, index, SosDialOutcome.TIMED_OUT) }) { Text("跳到 30 秒未接（模拟）") }
+                    } else if (id != null && model.callStage == SosCallStage.ANSWERED) {
+                        OutlinedButton(onClick = { model.simulateHangupAfterAnswer(id) }) { Text("模拟接通后挂断") }
                     }
                 }
             }

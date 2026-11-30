@@ -188,7 +188,8 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
     internal val canStart: Boolean
         get() = ready && connection == Connection.SYNCED &&
             (eventId == null || stage == FallEventStage.CANCELLED || phoneAction != null ||
-                smsAttempts > 0 || smsStage == SmsStage.BLOCKED || callStage == SosCallStage.ANSWERED) &&
+                smsAttempts > 0 || smsStage == SmsStage.BLOCKED || callStage == SosCallStage.ANSWERED ||
+                callStage == SosCallStage.ENDED_AFTER_ANSWER) &&
             !awaitingResync && smsStage != SmsStage.SENDING && callStage != SosCallStage.DIALING
     internal val canConfirm: Boolean
         get() = ready && connection == Connection.SYNCED && !awaitingResync &&
@@ -415,7 +416,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
                 val remaining = (callDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
                 callSeconds = ((remaining + 999) / 1000).toInt()
                 if (remaining == 0L) {
-                    finishCall(id, index, answered = false)
+                    finishCall(id, index, SosDialOutcome.TIMED_OUT)
                     break
                 }
                 delay(200)
@@ -423,21 +424,29 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    internal fun simulateCallResult(id: Long, index: Int, answered: Boolean) {
+    internal fun simulateCallResult(id: Long, index: Int, outcome: SosDialOutcome) {
         if (!canSimulateCallResult) return
-        finishCall(id, index, answered && SystemClock.elapsedRealtime() < callDeadline)
+        val result = if (SystemClock.elapsedRealtime() < callDeadline) outcome else SosDialOutcome.TIMED_OUT
+        finishCall(id, index, result)
     }
 
-    private fun finishCall(id: Long, index: Int, answered: Boolean) {
+    internal fun simulateHangupAfterAnswer(id: Long) {
+        if (eventId != id || callStage != SosCallStage.ANSWERED || storageError != null) return
+        callStage = SosCallStage.ENDED_AFTER_ANSWER
+        persist()
+    }
+
+    private fun finishCall(id: Long, index: Int, result: SosDialOutcome) {
         if (eventId != id || callIndex != index || callStage != SosCallStage.DIALING || storageError != null) return
         callJob?.cancel()
         callSeconds = 0
-        if (answered) {
+        if (result == SosDialOutcome.ANSWERED) {
             callStage = SosCallStage.ANSWERED
             if (index == 0) smsMessage = "第一位已接听，未发起群发短信"
             persist()
             return
         }
+        if (result == SosDialOutcome.REJECTED) message = "第 ${index + 1} 位联系人接通前拒接（模拟）"
         val nextIndex = index + 1
         val hasNext = nextIndex < eventContacts.size
         callStage = if (hasNext) SosCallStage.DIALING else SosCallStage.EXHAUSTED
@@ -449,7 +458,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
             if (hasNext) startCallTimer(id, nextIndex)
         }
         if (index == 0) {
-            // 第一位超时就提交整组短信，下一位的拨号计时无需等待短信回执。
+            // 第一位拒接或超时就提交整组短信。下一位的拨号计时无需等待短信回执。
             stopLocating()
             eventBody = shareBody
             smsSnapshot = SosMessage(eventContactName, eventContactPhone, eventBody)

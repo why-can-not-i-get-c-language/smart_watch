@@ -63,7 +63,7 @@ internal fun EmergencyContactScreen(
                 Switch(checked = model.draftEnabled, onCheckedChange = { model.draftEnabled = it })
                 Text("自动拨号与短信（模拟）")
             }
-            Text("第一位 30 秒未接就向全部联系人发短信，同时继续拨下一位。")
+            Text("第一位拒接或 30 秒未接时群发短信，同时继续拨下一位。接通后挂断不新增短信。")
         }
         Button(onClick = { model.saveContact(demonstration) }) { Text("保存联系人设置") }
         if (demonstration) OutlinedButton(onClick = model::fillDemoContact) { Text("填入 3 位演示联系人") }

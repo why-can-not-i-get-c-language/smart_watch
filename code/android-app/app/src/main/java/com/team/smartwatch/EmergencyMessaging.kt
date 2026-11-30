@@ -36,7 +36,10 @@ internal fun JSONArray.decodeContacts(): List<SosContact> = List(length()) { i -
 internal enum class SosCallStage(val label: String) {
     NONE("尚未拨号"), DIALING("等待接听"), ANSWERED("已接听"),
     EXHAUSTED("全部联系人未接听"), INTERRUPTED("拨号中断，等待人工核查"), CANCELLED("已停止拨号"),
+    ENDED_AFTER_ANSWER("已接通后挂断"),
 }
+
+internal enum class SosDialOutcome { ANSWERED, REJECTED, TIMED_OUT }
 
 internal enum class SmsDemoResult(val label: String) {
     SUCCESS("模拟发送成功"),
