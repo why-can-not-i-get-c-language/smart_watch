@@ -33,10 +33,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 @Composable
-internal fun D3HealthScreen(watch: D3Watch?, lifecycle: Lifecycle, onBack: () -> Unit, modifier: Modifier) {
+internal fun D3HealthScreen(
+    watch: D3Watch?, lifecycle: Lifecycle, onBack: () -> Unit, modifier: Modifier,
+    onConnect: (() -> Unit)? = null,
+) {
     var resumedAt by remember(watch) { mutableStateOf<Long?>(null) }
     var tick by remember(watch) { mutableStateOf(0L) }
     LaunchedEffect(watch, lifecycle) {
+        if (watch == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val start = SystemClock.elapsedRealtime()
             resumedAt = start
@@ -44,7 +48,7 @@ internal fun D3HealthScreen(watch: D3Watch?, lifecycle: Lifecycle, onBack: () ->
                 var nextQuery = start
                 while (true) {
                     tick = SystemClock.elapsedRealtime()
-                    if (tick >= nextQuery && watch?.canRefresh == true) {
+                    if (tick >= nextQuery && watch.canRefresh) {
                         watch.pollHealth()
                         nextQuery = tick + 500L
                     }
@@ -61,7 +65,12 @@ internal fun D3HealthScreen(watch: D3Watch?, lifecycle: Lifecycle, onBack: () ->
         OutlinedButton(onClick = onBack) { Text("返回") }
         Text("手表健康详情", style = MaterialTheme.typography.headlineMedium)
         if (current == null) {
-            Text(if (watch?.identity == null) "请先连接手表" else watch.healthMessage)
+            if (watch?.identity == null) {
+                Text("连接手表后查看心率和估算血氧")
+                if (onConnect != null) OutlinedButton(onClick = onConnect) { Text("设备连接") }
+            } else {
+                Text(watch.healthMessage)
+            }
         } else {
             val heartbeat = current.readingAt(current.heart, tick)
             val oxygen = current.readingAt(current.oxygen, tick)
@@ -91,7 +100,7 @@ private data class SafetyConfirmation(val epoch: Long, val event: D3SafetyEvent,
 @Composable
 internal fun D3SafetyScreen(
     watch: D3Watch?, lifecycle: Lifecycle, contacts: List<SosContact>, onContacts: (() -> Unit)?,
-    onBack: () -> Unit, modifier: Modifier,
+    onBack: () -> Unit, modifier: Modifier, onConnect: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -107,7 +116,12 @@ internal fun D3SafetyScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = onBack) { Text("返回") }
         Text("手表 SOS", style = MaterialTheme.typography.headlineMedium)
-        Text(if (watch?.identity == null) "请先连接手表" else watch.safetyMessage)
+        if (watch?.identity == null) {
+            Text("请先连接手表")
+            OutlinedButton(onClick = onConnect) { Text("设备连接") }
+        } else {
+            Text(watch.safetyMessage)
+        }
         Text("手机在前台时查询。手表显示「手机已接收」表示事件已记录。")
         if (queue?.previousUnresolved == true) Text("手表曾重启，上一轮未结束的 SOS 结果未知。")
         if (availableContacts.isEmpty()) {

@@ -179,13 +179,16 @@ class MainActivity : ComponentActivity() {
                     } else if (phonePage == PhonePage.WEATHER) {
                         PhoneWeatherScreen(forecast, clockTick.utcMillis, returnHome, Modifier.padding(padding))
                     } else if (phonePage == PhonePage.HEALTH) {
-                        D3HealthScreen(ble.d3Watch, lifecycle, returnHome, Modifier.padding(padding))
+                        D3HealthScreen(ble.d3Watch, lifecycle, returnHome, Modifier.padding(padding),
+                            onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) })
                     } else if (phonePage == PhonePage.SAFETY) {
                         D3SafetyScreen(ble.d3Watch, lifecycle, fallSos.contacts,
-                            { phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding))
+                            { phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding),
+                            onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) })
                     } else if (!demoMode) {
                         homeState.SaveableStateProvider("liveHome") {
                             LiveHomeScreen(
+                                deviceReady = ble.d3Watch?.identity != null,
                                 onConnection = { openBle(BleEntryAction.CONNECT_FAVORITE) },
                                 onFavorites = { openBle(BleEntryAction.BROWSE) },
                                 onWeather = { phonePage = PhonePage.WEATHER },
