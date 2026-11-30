@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal enum class D3DetailPage { SETTINGS, HISTORY }
+internal enum class D3DetailPage { SETTINGS, HISTORY, HEALTH, OTA }
 
 @Composable
 internal fun D3ReminderScreen(watch: D3Watch?, linking: Boolean, onReconnect: () -> Unit, onBack: () -> Unit, modifier: Modifier) {

@@ -31,6 +31,8 @@ internal class D3Watch(
     private val onUnconfirmedChanged: (Boolean) -> Unit,
     val diagnostics: D3CalibrationDiagnostics? = null,
     private val featureStore: D3FeatureStore = D3FeatureStore(),
+    private val safetyForeground: () -> Boolean = { true },
+    private val rememberSafety: suspend (String, D3SafetyQueue) -> D3SafetyQueue = { _, queue -> queue },
 ) {
     private var job: Job? = null
     private var connected = true
@@ -39,6 +41,26 @@ internal class D3Watch(
     private var rawUsed = false
     private var servicesProbed = false
     private var services: D3Services? = null
+    var health by mutableStateOf<D3Health?>(null)
+        private set
+    var healthSupported by mutableStateOf<Boolean?>(null)
+        private set
+    var healthMessage by mutableStateOf("等待读取手表健康详情")
+        private set
+    var ota by mutableStateOf<D3OtaAvailability?>(null)
+        private set
+    var otaMessage by mutableStateOf("请先查询手表")
+        private set
+    var safetyQueue by mutableStateOf<D3SafetyQueue?>(null)
+        private set
+    var safetySupported by mutableStateOf<Boolean?>(null)
+        private set
+    var safetyCurrent by mutableStateOf(false)
+        private set
+    var safetyMessage by mutableStateOf("等待手表 SOS 查询")
+        private set
+    private val triedAcks = mutableSetOf<Pair<Long, Long>>()
+
     private var settingsOwner: String? = null
     var reminderSettings by mutableStateOf<D3ReminderSettings?>(null)
         private set
@@ -325,8 +347,15 @@ internal class D3Watch(
         command: D3Command,
         payload: () -> ByteArray = { byteArrayOf() },
         decode: (ByteArray) -> T,
-    ): T = withTimeoutOrNull(20_000L) {
-        suspend fun read(): T {
+    ): T = decode(readExtensionReply(uid, command, payload).payload)
+
+    private suspend fun readExtensionReply(
+        uid: String,
+        command: D3Command,
+        payload: () -> ByteArray = { byteArrayOf() },
+        attempts: Int = 3,
+    ): D3Reply = withTimeoutOrNull(20_000L) {
+        suspend fun read(): D3Reply {
             prepareExtension(uid)
             if (!servicesProbed) {
                 services = try {
@@ -340,7 +369,7 @@ internal class D3Watch(
                 prepareExtension(uid)
             }
             if (services?.supports(command) == false) throw D3DeviceError(3)
-            return decode(client.request(command) { payload() }.payload)
+            return client.request(command, attempts = attempts) { payload() }.also { it.payload.checkReply() }
         }
         try {
             read()
@@ -353,17 +382,159 @@ internal class D3Watch(
         }
     } ?: throw D3ResponseTimeout()
 
+    fun pollHealth() {
+        val uid = identity?.uid ?: return
+        if (healthSupported == false) return
+        perform(keepSnapshotOnFailure = true) {
+            try {
+                health = d3Health(readExtensionReply(uid, D3Command.GET_HEALTH, attempts = 1))
+                healthSupported = true
+                healthMessage = "已读取手表健康详情"
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                health = null
+                if (error is D3DeviceError && error.code == 3) healthSupported = false
+                healthMessage = error.message ?: "健康详情读取失败"
+            }
+        }
+    }
+
+    fun queryOtaAvailability() {
+        val uid = identity?.uid ?: return
+        perform(keepSnapshotOnFailure = true) {
+            ota = null
+            otaMessage = "正在查询升级能力"
+            try {
+                ota = readExtension(uid, D3Command.OTA_QUERY, decode = ::d3OtaAvailability)
+                otaMessage = if (ota?.capabilities == 0L) "手表当前未开放无线升级" else "已读取手表升级能力"
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                otaMessage = error.message ?: "无法查询升级能力"
+            }
+        }
+    }
+
+    fun pollSafety() {
+        val uid = identity?.uid ?: return
+        if (rawUsed || safetySupported == false || !safetyForeground()) return
+        perform(keepSnapshotOnFailure = true) {
+            try {
+                val queue = querySafety(uid)
+                val revisions = queue.events.map { it.id to it.revision }.toSet()
+                triedAcks.retainAll(revisions)
+                val pending = queue.events.firstOrNull { !it.acknowledged && (it.id to it.revision) !in triedAcks }
+                if (pending != null && safetyForeground() && services?.supports(D3Command.ACK_SAFETY_EVENT) != false) {
+                    triedAcks.add(pending.id to pending.revision)
+                    val confirmed = safetyMutation(uid, queue.epoch, pending, cancel = false)
+                    saveSafety(uid, queue.copy(events = queue.events.map { if (it.id == confirmed.id) confirmed else it }))
+                }
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                if (error is D3DeviceError && error.code == 3 && safetySupported != true) safetySupported = false
+                safetyCurrent = false
+                safetyMessage = error.message ?: "SOS 查询失败，等待重新读取"
+            }
+        }
+    }
+
+    fun cancelSafety(epoch: Long, event: D3SafetyEvent) =
+        actOnSafety(epoch, event, cancel = true)
+
+    fun confirmSafetyAction(epoch: Long, event: D3SafetyEvent, openSystemPage: () -> Unit) =
+        actOnSafety(epoch, event, cancel = false, openSystemPage)
+
+    private fun actOnSafety(
+        epoch: Long, event: D3SafetyEvent, cancel: Boolean, openSystemPage: (() -> Unit)? = null,
+    ) {
+        val uid = identity?.uid ?: return
+        if (rawUsed || !safetyForeground() || !safetyCurrent || !event.active || !cancel && event.phase != 2) return
+        perform(keepSnapshotOnFailure = true) {
+            try {
+                val queue = querySafety(uid)
+                val latest = queue.events.firstOrNull { it.id == event.id }
+                check(safetyForeground() && queue.epoch == epoch && latest != null &&
+                    latest.revision == event.revision && latest.phase == event.phase && latest.active) {
+                    "事件已变化，请重新确认"
+                }
+                if (cancel) {
+                    val confirmed = safetyMutation(uid, epoch, latest, cancel = true)
+                    saveSafety(uid, queue.copy(events = queue.events.map { if (it.id == confirmed.id) confirmed else it }))
+                    safetyMessage = "手表已确认取消"
+                } else {
+                    openSystemPage?.invoke()
+                }
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                safetyMessage = error.message ?: "操作结果待确认"
+                safetyCurrent = false
+            }
+        }
+    }
+
+    private suspend fun querySafety(uid: String): D3SafetyQueue {
+        suspend fun fetch(): D3SafetyQueue {
+            var epoch = 0L
+            var cursor = 0L
+            val events = mutableListOf<D3SafetyEvent>()
+            do {
+                val page = readExtension(uid, D3Command.GET_SAFETY_EVENTS,
+                    payload = { d3SafetyQuery(epoch, cursor) }) { d3SafetyPage(it, epoch, cursor) }
+                epoch = page.epoch
+                check(safetyForeground()) { "手机前台 SOS 查询已暂停" }
+                cursor = page.next
+                events.addAll(page.events)
+                require(events.size <= 8) { "SOS 队列超过设备容量" }
+            } while (cursor != 0L)
+            return D3SafetyQueue(epoch, events)
+        }
+        val queue = try {
+            fetch()
+        } catch (error: D3DeviceError) {
+            if (error.code !in listOf(13, 15)) throw error
+            fetch()
+        }
+        safetySupported = true
+        val saved = saveSafety(uid, queue)
+        safetyMessage = if (saved.events.isEmpty()) "手表暂无 SOS 事件" else "已读取手表 SOS 事件"
+        safetyCurrent = true
+        return saved
+    }
+
+    private suspend fun saveSafety(uid: String, queue: D3SafetyQueue): D3SafetyQueue {
+        val prior = safetyQueue
+        val current = rememberSafety(uid, queue)
+        if (prior?.epoch != current.epoch) triedAcks.clear()
+        safetyQueue = current
+        return current
+    }
+
+    private suspend fun safetyMutation(uid: String, epoch: Long, event: D3SafetyEvent, cancel: Boolean): D3SafetyEvent {
+        val command = if (cancel) D3Command.CANCEL_SAFETY_EVENT else D3Command.ACK_SAFETY_EVENT
+        prepareExtension(uid)
+        if (services?.supports(command) == false) throw D3DeviceError(3)
+        val reply = client.request(command, attempts = 1, attemptTimeoutMs = 4_500L) { d3SafetyMutation(epoch, event, cancel) }
+        return d3SafetyMutationResult(reply.payload, epoch, event, cancel)
+    }
+
+    fun pauseSafetyPolling() {
+        safetyCurrent = false
+    }
+
     fun beforeRawOperation(): Boolean {
         if (!canRefresh) return false
         identity = null
         snapshot = null
         rawUsed = true
+        health = null
+        safetyCurrent = false
         message = "正在使用原始串口通道，可重新读取 D3 状态"
         return true
     }
 
     fun close() {
         connected = false
+        health = null
+        safetyCurrent = false
         job?.cancel()
         diagnostics?.select(D3Fault.NONE)
         client.trace(if (unconfirmed) "连接关闭 · 校时结果待确认" else "连接关闭")

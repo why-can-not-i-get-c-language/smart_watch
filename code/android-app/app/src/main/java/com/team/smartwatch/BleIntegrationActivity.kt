@@ -64,14 +64,17 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
@@ -95,6 +98,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
     private data class Service(val uuid: String, val characteristics: List<String>)
     private data class Selection(val address: String, val savedName: String? = null)
 
+    private val safetyLedger = D3SafetyLedger(activity.applicationContext)
     private val featureStore = ViewModelProvider(activity)[D3FeatureStore::class.java]
     private val handler = Handler(Looper.getMainLooper())
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
@@ -161,8 +165,18 @@ internal class BleIntegration(private val activity: ComponentActivity) {
             },
             ContextCompat.RECEIVER_EXPORTED,
         )
+        activity.lifecycleScope.launch {
+            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    d3Watch?.takeIf { connectingOrConnected }?.pollSafety()
+                    delay(500L)
+                }
+            }
+        }
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onResume(owner: LifecycleOwner) = refreshBluetoothState()
+
+            override fun onPause(owner: LifecycleOwner) { d3Watch?.pauseSafetyPolling() }
 
             override fun onStop(owner: LifecycleOwner) = leaveScreen()
 
@@ -206,6 +220,14 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                         D3HistoryScreen(d3Watch, featureStore, connectingOrConnected, reconnect, returnToDetails, Modifier.padding(padding))
                         return@Scaffold
                     }
+                    D3DetailPage.HEALTH -> {
+                        D3HealthScreen(d3Watch, activity.lifecycle, returnToDetails, Modifier.padding(padding))
+                        return@Scaffold
+                    }
+                    D3DetailPage.OTA -> {
+                        D3OtaScreen(d3Watch, returnToDetails, Modifier.padding(padding))
+                        return@Scaffold
+                    }
                     null -> Unit
                 }
                 Column(
@@ -246,6 +268,10 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                         if (watch.settingsSupported == false || watch.historySupported == false) {
                             Text("当前手表固件不支持部分扩展功能")
                         }
+                        OutlinedButton(enabled = connectingOrConnected && watch.identity != null,
+                            onClick = { page = D3DetailPage.HEALTH }) { Text("健康详情") }
+                        OutlinedButton(enabled = connectingOrConnected && watch.identity != null,
+                            onClick = { page = D3DetailPage.OTA }) { Text("手表升级") }
                         D3WatchPanel(watch)
                     }
                     if (BuildConfig.D3_FAULT_INJECTION) {
@@ -734,7 +760,9 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                 val watch = D3Watch(activity.lifecycleScope, client, { channel.ready && !channel.busy },
                     address in unconfirmedTime, { pending ->
                         if (pending) unconfirmedTime.add(address) else unconfirmedTime.remove(address)
-                    }, diagnostics = d3Diagnostics, featureStore = featureStore)
+                    }, diagnostics = d3Diagnostics, featureStore = featureStore,
+                    safetyForeground = { activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
+                    rememberSafety = safetyLedger::remember)
                 d3Watch = watch
                 channel.onReady = watch::transportReady
                 channel.onReceived = client::receive

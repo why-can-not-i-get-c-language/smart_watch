@@ -149,6 +149,9 @@ class D3ProtocolTest {
     fun settingsAndHistoryUseConfirmedFirmwareProtocol() = runBlocking { checkOfflineD3Features() }
 
     @Test
+    fun liveHealthSafetyAndOtaUseConfirmedFirmwareProtocol() = runBlocking { checkOfflineD3Live() }
+
+    @Test
     fun fullOfflineExchangeUsesSpecificationSamples() = runBlocking { checkOfflineD3() }
 
     @Test

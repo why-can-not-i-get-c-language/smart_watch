@@ -53,6 +53,11 @@ internal data class D3Services(val featureBits: Long, val historyPageLimit: Int)
     fun supports(command: D3Command) = when (command) {
         D3Command.GET_SETTINGS -> featureBits and 1L != 0L
         D3Command.GET_HISTORY -> featureBits and 2L != 0L
+        D3Command.GET_HEALTH -> featureBits and 4L != 0L
+        D3Command.GET_SAFETY_EVENTS -> featureBits and 8L != 0L
+        D3Command.ACK_SAFETY_EVENT -> featureBits and 16L != 0L
+        D3Command.CANCEL_SAFETY_EVENT -> featureBits and 32L != 0L
+        D3Command.OTA_QUERY -> featureBits and 64L != 0L
         else -> error("未知扩展查询")
     }
 }

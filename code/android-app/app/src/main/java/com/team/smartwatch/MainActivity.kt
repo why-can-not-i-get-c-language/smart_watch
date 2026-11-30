@@ -42,7 +42,7 @@ private val HealthColors = lightColorScheme(
 )
 
 private enum class BleEntryAction { BROWSE, CONNECT_FAVORITE, SCAN }
-private enum class PhonePage { HISTORY, WEATHER, CONTACTS }
+private enum class PhonePage { HISTORY, WEATHER, CONTACTS, HEALTH, SAFETY }
 
 class MainActivity : ComponentActivity() {
     private var sosNotificationOpen by mutableIntStateOf(0)
@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity() {
                 val demoSubpage = demoMode && (trend != null || showConnection || showTimeSync ||
                     showReminder || showLowActivity || showFallSos || phonePage == PhonePage.HISTORY)
                 val isHome = !showBle && !demoSubpage &&
-                    phonePage != PhonePage.WEATHER && phonePage != PhonePage.CONTACTS
+                    (phonePage == null || phonePage == PhonePage.HISTORY)
                 SideEffect {
                     val bars = WindowCompat.getInsetsController(window, window.decorView)
                     bars.isAppearanceLightStatusBars = !isHome
@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
                             returnHome()
                             showDemo = false
                         }
-                        phonePage == PhonePage.WEATHER || phonePage == PhonePage.CONTACTS -> phonePage = null
+                        phonePage != null && phonePage != PhonePage.HISTORY -> phonePage = null
                         showConnection -> showConnection = false
                         showTimeSync -> showTimeSync = false
                         showReminder -> showReminder = false
@@ -178,6 +178,11 @@ class MainActivity : ComponentActivity() {
                         )
                     } else if (phonePage == PhonePage.WEATHER) {
                         PhoneWeatherScreen(forecast, clockTick.utcMillis, returnHome, Modifier.padding(padding))
+                    } else if (phonePage == PhonePage.HEALTH) {
+                        D3HealthScreen(ble.d3Watch, lifecycle, returnHome, Modifier.padding(padding))
+                    } else if (phonePage == PhonePage.SAFETY) {
+                        D3SafetyScreen(ble.d3Watch, lifecycle, fallSos.contacts,
+                            { phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding))
                     } else if (!demoMode) {
                         homeState.SaveableStateProvider("liveHome") {
                             LiveHomeScreen(
@@ -194,6 +199,8 @@ class MainActivity : ComponentActivity() {
                                     connectionMessage = ble.connectionStatus,
                                     nowElapsedMillis = clockTick.elapsedMillis,
                                     onDisconnect = ble::disconnect,
+                                    onHealth = { phonePage = PhonePage.HEALTH },
+                                    onSafety = { phonePage = PhonePage.SAFETY },
                                     onRescan = { openBle(BleEntryAction.SCAN) },
                                     lifecycle = this@MainActivity.lifecycle,
                                 )

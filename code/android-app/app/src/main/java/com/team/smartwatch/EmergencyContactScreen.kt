@@ -37,7 +37,7 @@ internal fun EmergencyContactScreen(
         OutlinedButton(onClick = onBack) { Text(if (demonstration) "返回 SOS" else "返回首页") }
         Text("紧急联系人", style = MaterialTheme.typography.headlineMedium)
         Text("列表从上到下排列优先级。最多 ${SOS_CONTACT_LIMIT} 位，联系人保存在本机。")
-        if (!demonstration) Text("手表 SOS 事件接口待固件支持。")
+        if (!demonstration) Text("保存后，可在「手表 SOS」中选择联系人。")
         model.draftContacts.forEachIndexed { index, contact ->
             Text("第 ${index + 1} 位", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(

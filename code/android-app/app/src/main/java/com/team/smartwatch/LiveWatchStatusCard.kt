@@ -47,6 +47,8 @@ internal fun LiveWatchStatusCard(
     connectionMessage: String?,
     nowElapsedMillis: Long,
     onDisconnect: () -> Unit,
+    onHealth: () -> Unit,
+    onSafety: () -> Unit,
     onRescan: () -> Unit,
     lifecycle: Lifecycle,
 ) {
@@ -119,6 +121,12 @@ internal fun LiveWatchStatusCard(
                     Text("首页前台每 ${REFRESH_SECONDS} 秒尝试更新", style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant)
                 }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onHealth, enabled = linking && watch?.identity != null) { Text("健康详情") }
+                val needsAttention = linking && watch?.safetyCurrent == true &&
+                    watch.safetyQueue?.events?.any { it.phase == 2 } == true
+                OutlinedButton(onClick = onSafety) { Text(if (needsAttention) "手表 SOS · 待处理" else "手表 SOS") }
             }
             LiveSnapshotExport(snapshot)
             watch?.timeResult?.let { result ->

@@ -10,7 +10,8 @@ internal const val D3_MIN_UTC = 946684800L
 internal const val D3_MAX_UTC = 4102444799L
 
 internal enum class D3Command(val wire: Int) {
-    INFO(1), STATUS(2), SET_TIME(3), GET_SETTINGS(4), SET_SETTINGS(5), GET_HISTORY(6), GET_SERVICES(11),
+    INFO(1), STATUS(2), SET_TIME(3), GET_SETTINGS(4), SET_SETTINGS(5), GET_HISTORY(6),
+    GET_HEALTH(7), GET_SAFETY_EVENTS(8), ACK_SAFETY_EVENT(9), CANCEL_SAFETY_EVENT(10), GET_SERVICES(11), OTA_QUERY(16),
 }
 
 internal data class D3Frame(
@@ -124,6 +125,9 @@ internal class D3DeviceError(val code: Int) : IllegalStateException(
         10 -> "手表操作超时"
         11 -> "手表设置已被修改，请核对读回值"
         12 -> "历史快照已失效，请重新读取"
+        13 -> "手表已重启，请重新读取 SOS"
+        14 -> "SOS 状态已变化，请重新确认"
+        15 -> "SOS 记录已从手表队列移除"
         else -> "未知手表错误（$code）"
     },
 )
