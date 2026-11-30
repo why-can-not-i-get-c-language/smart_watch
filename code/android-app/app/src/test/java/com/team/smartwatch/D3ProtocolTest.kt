@@ -219,14 +219,13 @@ class D3ProtocolTest {
         assertTrue(watch.busy)
         assertEquals(original, watch.snapshot)
         watch.autoRefresh()
+        assertTrue(watch.canSetTime)
         watch.calibrate()
+        assertTrue(watch.waitingForInteraction)
+        assertFalse(watch.canSetTime)
+        assertEquals(listOf(1, 2), commands)
         pendingWrite.complete(Unit)
         allowWrite = null
-        awaitOperation()
-        assertEquals(listOf(1, 2, 2), commands)
-        assertEquals(wall + 60L, watch.snapshot?.receivedAtMs)
-
-        watch.calibrate()
         awaitOperation()
         assertEquals(listOf(1, 2, 2, 3, 2), commands)
         val calibrated = checkNotNull(watch.snapshot)

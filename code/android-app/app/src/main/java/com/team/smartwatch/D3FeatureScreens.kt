@@ -52,7 +52,7 @@ internal fun D3ReminderScreen(watch: D3Watch?, linking: Boolean, onReconnect: ()
     }
     val settings = watch?.reminderSettings
     val shown = draft ?: settings?.values
-    val available = linking && watch?.canRefresh == true && watch.settingsSupported != false
+    val available = linking && watch?.canInteract == true && watch.settingsSupported != false
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedButton(onClick = onBack) { Text("返回设备详情") }
@@ -149,7 +149,7 @@ internal fun D3HistoryScreen(
     LaunchedEffect(watch, filter) {
         if (watch != null && watch.awaitFeatureReady()) watch.readHistory(filter)
     }
-    val available = linking && watch?.canRefresh == true && watch.historySupported != false
+    val available = linking && watch?.canInteract == true && watch.historySupported != false
     val isReading = watch?.historyLoading == true
     LazyColumn(modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -205,7 +205,7 @@ internal fun D3HistoryScreen(
 }
 
 private suspend fun D3Watch.awaitFeatureReady(): Boolean =
-    withTimeoutOrNull(20_000L) { snapshotFlow { identity != null && canRefresh }.first { it } } ?: false
+    withTimeoutOrNull(20_000L) { snapshotFlow { identity != null && canInteract }.first { it } } ?: false
 
 private fun D3HistoryRecord.description() = when (type) {
     1 -> "手动事件 #$value"

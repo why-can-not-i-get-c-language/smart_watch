@@ -96,7 +96,7 @@ internal fun D3SafetyScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val queue = watch?.safetyQueue
-    val ready = watch?.safetyCurrent == true && watch.canRefresh
+    val ready = watch?.safetyCurrent == true && watch.canInteract
     val availableContacts = contacts.withoutDemoContacts().filter { contactError(it.name, it.phone) == null }
     var confirmation by remember(watch) { mutableStateOf<SafetyConfirmation?>(null) }
     var handoff by remember(watch) { mutableStateOf<String?>(null) }
@@ -187,7 +187,7 @@ internal fun D3OtaScreen(watch: D3Watch?, onBack: () -> Unit, modifier: Modifier
             if (state.reason != 0) Text("原因 · ${why[state.reason]}")
             if (state.capabilities != 0L) Text("当前手机版本提供升级能力查询。")
         }
-        OutlinedButton(enabled = watch?.identity != null && watch.canRefresh, onClick = { watch?.queryOtaAvailability() }) {
+        OutlinedButton(enabled = watch?.identity != null && watch.canInteract, onClick = { watch?.queryOtaAvailability() }) {
             Text("查询升级能力")
         }
     }

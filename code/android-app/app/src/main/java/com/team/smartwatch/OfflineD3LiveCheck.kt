@@ -1,5 +1,6 @@
 package com.team.smartwatch
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
@@ -32,6 +33,9 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     var serviceBits = 0xff.toByte()
     var ackCount = 0
     var cancelCount = 0
+    var statusQueries = 0
+    var pollingStarted = CompletableDeferred<Unit>()
+    var letPollFinish: CompletableDeferred<Unit>? = null
     fun encodedHealth() = ByteArray(33).apply {
         this[1] = 1
         this[2] = if (healthGood) 2 else 1
@@ -73,9 +77,18 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
             val request = frame(bytes)
             val reply = when (request.command) {
                 1 -> ByteArray(23).apply { this[1] = 1; this[17] = 7; this[21] = 1; this[22] = 'X'.code.toByte() }
-                2 -> ByteArray(43)
+                2 -> {
+                    statusQueries++
+                    ByteArray(43)
+                }
                 7 -> encodedHealth()
-                8 -> encodedPage(request)
+                8 -> {
+                    letPollFinish?.let { gate ->
+                        pollingStarted.complete(Unit)
+                        gate.await()
+                    }
+                    encodedPage(request)
+                }
                 9, 10 -> {
                     val cancel = request.command == 10
                     val event = eventList.single { it.id == request.payload.u32(8) }
@@ -178,6 +191,33 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     finish()
     check(watch.ota == D3OtaAvailability(0, 1, 0))
     watch.close()
+    watch = watch()
+    watch.refresh()
+    finish()
+    var beforeManual = statusQueries
+    letPollFinish = CompletableDeferred()
+    watch.pollSafety()
+    pollingStarted.await()
+    check(watch.busy && watch.canInteract && watch.canSetTime && !watch.canRefresh)
+    watch.refresh()
+    watch.refresh()
+    check(watch.waitingForInteraction && !watch.canInteract && statusQueries == beforeManual)
+    checkNotNull(letPollFinish).complete(Unit)
+    finish()
+    finish()
+    check(watch.canInteract && !watch.waitingForInteraction && statusQueries == beforeManual + 1)
+
+    beforeManual = statusQueries
+    pollingStarted = CompletableDeferred()
+    letPollFinish = CompletableDeferred()
+    watch.pollSafety()
+    pollingStarted.await()
+    watch.refresh()
+    watch.close()
+    checkNotNull(letPollFinish).complete(Unit)
+    finish()
+    check(!watch.canInteract && !watch.waitingForInteraction && statusQueries == beforeManual)
+    letPollFinish = null
     serviceBits = 0
     watch = watch()
     watch.refresh()

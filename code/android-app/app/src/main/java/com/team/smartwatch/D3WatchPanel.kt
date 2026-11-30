@@ -45,7 +45,8 @@ internal fun D3WatchPanel(watch: D3Watch) {
                 Text("心率 ${renderReading(status.heart, ::formatD3HeartRate)}")
                 Text("估算血氧 ${renderReading(status.oxygen, ::formatD3Oxygen)}")
             }
-            OutlinedButton(enabled = watch.canRefresh, onClick = watch::refresh) { Text("读取手表状态") }
+            if (watch.waitingForInteraction) Text("等待本轮查询完成…")
+            OutlinedButton(enabled = watch.canInteract, onClick = watch::refresh) { Text("读取手表状态") }
             Button(enabled = watch.canSetTime, onClick = watch::calibrate) { Text("用手机当前时间校时") }
             watch.timeAcknowledged?.let { Text("设备应答的读回时间 ${formatD3Time(it)}") }
             watch.timeResult?.let { Text(it) }

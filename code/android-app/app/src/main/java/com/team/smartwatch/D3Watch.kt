@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -34,7 +35,14 @@ internal class D3Watch(
     private val safetyForeground: () -> Boolean = { true },
     private val rememberSafety: suspend (String, D3SafetyQueue) -> D3SafetyQueue = { _, queue -> queue },
 ) {
+    private data class DeferredAction(
+        val keepSnapshot: Boolean, val history: Boolean, val run: suspend () -> Unit,
+    )
+
     private var job: Job? = null
+    private var polling by mutableStateOf(false)
+    private var deferredAction by mutableStateOf<DeferredAction?>(null)
+    val waitingForInteraction: Boolean get() = deferredAction != null
     private var connected = true
     private var initialized = false
     private var unconfirmed = unconfirmedBeforeConnect
@@ -90,7 +98,8 @@ internal class D3Watch(
     var timeAcknowledged by mutableStateOf<Long?>(null)
         private set
     val canRefresh: Boolean get() = connected && available() && !busy
-    val canSetTime: Boolean get() = canRefresh && !unconfirmed && status != null &&
+    val canInteract: Boolean get() = connected && !waitingForInteraction && (polling || canRefresh)
+    val canSetTime: Boolean get() = canInteract && !unconfirmed && status != null &&
         identity?.supports(D3Command.SET_TIME) == true
 
     fun transportReady() {
@@ -117,7 +126,7 @@ internal class D3Watch(
     fun autoRefresh() {
         val canReadStatus = identity?.supports(D3Command.STATUS) ?: (snapshot != null)
         if (rawUsed || unconfirmed || !canReadStatus) return
-        perform(keepSnapshotOnFailure = true) { queryStatus(keepSnapshot = true) }
+        perform(keepSnapshotOnFailure = true, passive = true) { queryStatus(keepSnapshot = true) }
     }
 
     private suspend fun waitForQuietLink() {
@@ -164,7 +173,11 @@ internal class D3Watch(
 
     fun calibrate() {
         if (!canSetTime) return
-        perform { calibrateTime(automatic = false) }
+        perform {
+            if (!unconfirmed && status != null && identity?.supports(D3Command.SET_TIME) == true) {
+                calibrateTime(automatic = false)
+            }
+        }
     }
 
     private suspend fun calibrateTime(automatic: Boolean) {
@@ -291,12 +304,12 @@ internal class D3Watch(
 
     fun readHistory(filter: D3HistoryFilter, restart: Boolean = false) {
         val device = identity ?: return
-        if (!canRefresh || historySupported == false) return
+        if (!canInteract || historySupported == false) return
         val existing = featureStore.history?.takeIf { it.device.uid == device.uid && it.filter == filter }
         if (!restart && existing?.let { it.complete || it.expired } == true) return
         val read = existing?.takeUnless { restart } ?: D3HistoryRead(device, filter)
-        featureStore.history = read
-        perform(keepSnapshotOnFailure = true) {
+        perform(keepSnapshotOnFailure = true, history = true) {
+            featureStore.history = read
             historyLoading = true
             read.message = "正在查询手表历史"
             try {
@@ -325,6 +338,7 @@ internal class D3Watch(
     }
 
     fun pauseHistory() {
+        if (deferredAction?.history == true) deferredAction = null
         if (historyLoading) job?.cancel()
     }
 
@@ -385,7 +399,7 @@ internal class D3Watch(
     fun pollHealth() {
         val uid = identity?.uid ?: return
         if (healthSupported == false) return
-        perform(keepSnapshotOnFailure = true) {
+        perform(keepSnapshotOnFailure = true, passive = true) {
             try {
                 health = d3Health(readExtensionReply(uid, D3Command.GET_HEALTH, attempts = 1))
                 healthSupported = true
@@ -417,13 +431,13 @@ internal class D3Watch(
     fun pollSafety() {
         val uid = identity?.uid ?: return
         if (rawUsed || safetySupported == false || !safetyForeground()) return
-        perform(keepSnapshotOnFailure = true) {
+        perform(keepSnapshotOnFailure = true, passive = true) {
             try {
                 val queue = querySafety(uid)
                 val revisions = queue.events.map { it.id to it.revision }.toSet()
                 triedAcks.retainAll(revisions)
                 val pending = queue.events.firstOrNull { !it.acknowledged && (it.id to it.revision) !in triedAcks }
-                if (pending != null && safetyForeground() && services?.supports(D3Command.ACK_SAFETY_EVENT) != false) {
+                if (pending != null && !waitingForInteraction && safetyForeground() && services?.supports(D3Command.ACK_SAFETY_EVENT) != false) {
                     triedAcks.add(pending.id to pending.revision)
                     val confirmed = safetyMutation(uid, queue.epoch, pending, cancel = false)
                     saveSafety(uid, queue.copy(events = queue.events.map { if (it.id == confirmed.id) confirmed else it }))
@@ -517,6 +531,7 @@ internal class D3Watch(
     }
 
     fun pauseSafetyPolling() {
+        deferredAction = null
         safetyCurrent = false
     }
 
@@ -533,6 +548,7 @@ internal class D3Watch(
 
     fun close() {
         connected = false
+        deferredAction = null
         health = null
         safetyCurrent = false
         job?.cancel()
@@ -550,9 +566,18 @@ internal class D3Watch(
         onUnconfirmedChanged(value)
     }
 
-    private fun perform(keepSnapshotOnFailure: Boolean = false, operation: suspend () -> Unit) {
-        if (!canRefresh) return
+    private fun perform(
+        keepSnapshotOnFailure: Boolean = false,
+        passive: Boolean = false,
+        history: Boolean = false,
+        operation: suspend () -> Unit,
+    ) {
+        if (!canRefresh) {
+            if (!passive && canInteract) deferredAction = DeferredAction(keepSnapshotOnFailure, history, operation)
+            return
+        }
         busy = true
+        polling = passive
         job = scope.launch {
             try {
                 operation()
@@ -563,7 +588,13 @@ internal class D3Watch(
                 if (error is D3DeviceError && error.code == 4) identity = null
                 if (connected) message = error.message ?: "D3 请求失败"
             } finally {
+                val action = deferredAction
+                deferredAction = null
+                polling = false
                 busy = false
+                if (isActive && action != null) {
+                    perform(keepSnapshotOnFailure = action.keepSnapshot, history = action.history, operation = action.run)
+                }
             }
         }
     }

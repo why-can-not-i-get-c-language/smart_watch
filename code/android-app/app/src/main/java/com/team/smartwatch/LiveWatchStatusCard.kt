@@ -110,13 +110,14 @@ internal fun LiveWatchStatusCard(
             if (linking) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (watch != null) {
-                        OutlinedButton(onClick = watch::refresh, enabled = watch.canRefresh) { Text("读取手表状态") }
+                        OutlinedButton(onClick = watch::refresh, enabled = watch.canInteract) { Text("读取手表状态") }
                         OutlinedButton(onClick = watch::calibrate, enabled = watch.canSetTime) {
                             Text("用手机当前时间校时")
                         }
                     }
                     OutlinedButton(onClick = onDisconnect) { Text("断开连接") }
                 }
+                if (watch?.waitingForInteraction == true) Text("等待本轮查询完成…")
                 if (watch?.identity?.supports(D3Command.STATUS) == true) {
                     Text("首页前台每 ${REFRESH_SECONDS} 秒尝试更新", style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant)
