@@ -191,7 +191,11 @@ class MainActivity : ComponentActivity() {
                                 deviceReady = ble.d3Watch?.identity != null,
                                 onConnection = { openBle(BleEntryAction.CONNECT_FAVORITE) },
                                 onFavorites = { openBle(BleEntryAction.BROWSE) },
-                                onWeather = { phonePage = PhonePage.WEATHER },
+                                weather = {
+                                    HomeWeatherCard(forecast, clockTick.utcMillis, lifecycle) {
+                                        phonePage = PhonePage.WEATHER
+                                    }
+                                },
                                 onEmergencyContacts = if (demoAvailable) null else ({ phonePage = PhonePage.CONTACTS }),
                                 onDemo = if (demoAvailable) ({ showDemo = true }) else null,
                                 modifier = Modifier.padding(padding),

@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -25,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -77,6 +81,13 @@ internal fun LiveWatchStatusCard(
         else -> colors.onSurfaceVariant
     }
 
+    val noReading = when {
+        !linking -> "未连接手表"
+        latest != null -> "数据已过期"
+        else -> "等待读取"
+    }
+    val steps = snapshot?.status?.steps
+    val oxygen = snapshot?.status?.oxygen
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
@@ -91,14 +102,25 @@ internal fun LiveWatchStatusCard(
                     fontWeight = FontWeight.SemiBold)
                 Text(status, color = statusColor, style = MaterialTheme.typography.bodyMedium)
             }
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HomeWatchMetric(
+                    "步数", steps?.value?.let { "$it 步" } ?: steps?.state?.label ?: noReading,
+                    snapshot?.status?.takeIf { it.steps.value != null }?.let {
+                        if (it.stepsScope == 1) "今日步数" else "本次开机或清零后累计"
+                    },
+                    colors.primary, Modifier.weight(1f).fillMaxHeight(),
+                )
+                HomeWatchMetric(
+                    "估算血氧", oxygen?.value?.let(::formatD3Oxygen) ?: oxygen?.state?.label ?: noReading,
+                    oxygen?.value?.let { "最近读数" }, colors.secondary, Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
             if (snapshot != null) {
                 val data = snapshot.status
                 LiveReading("手表时间 · 读回快照", renderReading(data.time, ::formatD3Time))
-                LiveReading(d3StepsLabel(data.stepsScope), renderReading(data.steps) { "$it 步" })
                 LiveReading("电池电压", renderReading(data.voltage) { "$it mV" })
                 LiveReading("估算电量", renderReading(data.percentage) { "$it%" })
                 LiveReading("心率", renderReading(data.heart) { formatD3HeartRate(it) })
-                LiveReading("估算血氧", renderReading(data.oxygen) { formatD3Oxygen(it) })
                 Text("最近接收 ${beijingTime(snapshot.receivedAtMs)}", style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
             } else if (latest != null) {
@@ -188,4 +210,16 @@ private fun LiveSnapshotExport(snapshot: D3Snapshot?) {
 private fun LiveReading(label: String, value: String) {
     Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
     Text(value, style = MaterialTheme.typography.bodyLarge)
+}
+
+@Composable
+private fun HomeWatchMetric(label: String, value: String, caption: String?, accent: Color, modifier: Modifier) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+            Text(value, color = accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            if (caption != null) Text(caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }

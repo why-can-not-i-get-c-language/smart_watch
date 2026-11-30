@@ -9,6 +9,7 @@ import android.location.Address
 import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -220,6 +221,21 @@ class PhoneWeatherViewModel(application: Application) : AndroidViewModel(applica
     internal var message by mutableStateOf<String?>(null)
         private set
 
+    private var lastHomeRefreshElapsed: Long? = null
+
+    internal fun refreshForHome() {
+        if (loading || !hasSosLocationPermission(getApplication<Application>())) return
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val recent = forecast?.let {
+            it.date == forecastDate(now, it.zone) && now - it.receivedAt in 0L..<900_000L &&
+                it.current?.isFresh(now) == true
+        } == true
+        if (recent || lastHomeRefreshElapsed?.let { elapsed - it < 60_000L } == true) return
+        lastHomeRefreshElapsed = elapsed
+        refresh()
+    }
+
     internal fun permissionDenied() {
         message = "请允许手机定位，以识别所在城市"
     }
@@ -302,13 +318,23 @@ class PhoneWeatherViewModel(application: Application) : AndroidViewModel(applica
 }
 
 @Composable
-internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack: () -> Unit, modifier: Modifier) {
-    val forecast = model.forecast
-    val today = forecast?.takeIf { it.date == forecastDate(now, it.zone) }
+internal fun rememberWeatherRefresh(model: PhoneWeatherViewModel): () -> Unit {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) model.refresh() else model.permissionDenied()
     }
+    return {
+        if (hasSosLocationPermission(context)) model.refresh()
+        else permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+}
+
+@Composable
+internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack: () -> Unit, modifier: Modifier) {
+    val forecast = model.forecast
+    val today = forecast?.takeIf { it.date == forecastDate(now, it.zone) }
+    val context = LocalContext.current
+    val refresh = rememberWeatherRefresh(model)
     LaunchedEffect(Unit) {
         if (hasSosLocationPermission(context)) model.refresh()
     }
@@ -319,10 +345,7 @@ internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack:
         OutlinedButton(onClick = onBack) { Text("返回首页") }
         Text("手机天气", style = MaterialTheme.typography.headlineSmall)
         Text(model.area?.let { "大概位置 · ${it.label}" } ?: "通过手机定位识别所在城市")
-        Button(enabled = !model.loading, onClick = {
-            if (hasSosLocationPermission(context)) model.refresh()
-            else permission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }) { Text("定位并刷新") }
+        Button(enabled = !model.loading, onClick = refresh) { Text("定位并刷新") }
         model.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (today != null) {
             val current = today.current
@@ -349,7 +372,7 @@ internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack:
     }
 }
 
-private fun weatherLabel(code: Int): String = when (code) {
+internal fun weatherLabel(code: Int): String = when (code) {
     0 -> "晴"
     1 -> "大致晴朗"
     2 -> "多云"
