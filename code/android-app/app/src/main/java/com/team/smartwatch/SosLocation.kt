@@ -99,20 +99,27 @@ internal suspend fun readWeatherPhoneLocation(context: Context): Location? {
     return live ?: latestUsablePosition(manager, providers, 120_000L)
 }
 
-private suspend fun readRecentPhoneLocation(context: Context): Location? {
-    if (!hasSosLocationPermission(context)) return null
-    val manager = context.getSystemService(LocationManager::class.java) ?: return null
-    if (!LocationManagerCompat.isLocationEnabled(manager)) return null
-    val providers = enabledPhoneLocationProviders(context, manager)
-    val point = latestUsablePosition(manager, providers, RECENT_POSITION_MS)
-        ?: firstUsablePosition(manager, providers, 2_500L)
-    if (!hasSosLocationPermission(context) || !LocationManagerCompat.isLocationEnabled(manager)) return null
-    return point?.takeIf { it.isUsablePosition(RECENT_POSITION_MS) }
-}
+internal const val SOS_LOCATION_TIMEOUT_MS = 12_000L
 
-internal suspend fun readSosLocation(context: Context): String? {
-    val location = readRecentPhoneLocation(context) ?: return null
+internal data class SosLocationCheck(val message: String, val smsLine: String? = null)
+
+internal suspend fun checkSosPhoneLocation(context: Context): SosLocationCheck {
+    if (!hasSosLocationPermission(context)) return SosLocationCheck("App 尚未获得定位权限")
+    val manager = context.getSystemService(LocationManager::class.java)
+        ?: return SosLocationCheck("手机定位服务不可用")
+    if (!LocationManagerCompat.isLocationEnabled(manager)) return SosLocationCheck("系统定位已关闭")
+    val providers = enabledPhoneLocationProviders(context, manager)
+    if (providers.isEmpty()) return SosLocationCheck("手机没有可用的定位来源")
+    val location = latestUsablePosition(manager, providers, RECENT_POSITION_MS)
+        ?: firstUsablePosition(manager, providers, SOS_LOCATION_TIMEOUT_MS)
+    if (!hasSosLocationPermission(context)) return SosLocationCheck("App 尚未获得定位权限")
+    if (!LocationManagerCompat.isLocationEnabled(manager)) return SosLocationCheck("系统定位已关闭")
+    if (location?.isUsablePosition(RECENT_POSITION_MS) != true) {
+        return SosLocationCheck("手机暂未返回有效位置")
+    }
     val point = String.format(Locale.US, "%.5f,%.5f", location.longitude, location.latitude)
     val accuracy = if (location.hasAccuracy()) "（误差约 ${location.accuracy.roundToInt()} 米）" else ""
-    return "求助时手机定位$accuracy：https://uri.amap.com/marker?position=$point&coordinate=wgs84"
+    return SosLocationCheck("已获取手机位置$accuracy", "求助时手机定位$accuracy：https://uri.amap.com/marker?position=$point&coordinate=wgs84")
 }
+
+internal suspend fun readSosLocation(context: Context): String? = checkSosPhoneLocation(context).smsLine

@@ -25,12 +25,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun FallSosScreen(
@@ -181,11 +183,16 @@ internal fun FallSosScreen(
 internal fun SosLocationPermission(demonstration: Boolean = true) {
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(hasSosLocationPermission(context)) }
+    var checking by remember { mutableStateOf(false) }
+    var checkMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         allowed = hasSosLocationPermission(context)
+        checkMessage = null
     }
     val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         allowed = hasSosLocationPermission(context)
+        checkMessage = null
     }
     Text(if (allowed) "SOS 手机定位权限：已允许" else "SOS 手机定位权限：未允许")
     Text(if (demonstration) "模拟群发预览会显示本次获取的手机位置。" else "手表确认求助后，短信会附上本次取得的手机位置。")
@@ -196,4 +203,18 @@ internal fun SosLocationPermission(demonstration: Boolean = true) {
         settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null)))
     }) { Text("管理 SOS 定位权限") }
+    OutlinedButton(enabled = !checking, onClick = {
+        checking = true
+        checkMessage = null
+        scope.launch {
+            try {
+                checkMessage = checkSosPhoneLocation(context).message
+            } finally {
+                checking = false
+            }
+        }
+    }) { Text("测试手机定位") }
+    if (checking) Text("正在获取手机位置，最多等 ${SOS_LOCATION_TIMEOUT_MS / 1_000L} 秒。")
+    checkMessage?.let { Text(it) }
+    Text("定位测试不会发送短信。", style = MaterialTheme.typography.bodySmall)
 }

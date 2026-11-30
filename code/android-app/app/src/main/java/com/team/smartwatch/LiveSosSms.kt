@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
+import kotlinx.coroutines.CancellationException
 
 internal const val LIVE_SOS_SMS_ACTIVATION = "live-sos-sms-activation"
 
@@ -19,7 +20,14 @@ internal fun hasSosSmsPermission(context: Context): Boolean =
 
 internal suspend fun liveSosSmsBody(context: Context): String {
     val preset = savedSosSmsPreset(sosPreferences(context))
-    return formatSosSms(preset, readSosLocation(context))
+    val location = try {
+        readSosLocation(context)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: RuntimeException) {
+        null
+    }
+    return formatSosSms(preset, location)
 }
 
 /** Existing confirmed events are a baseline when the foreground session or opt-in changes. */

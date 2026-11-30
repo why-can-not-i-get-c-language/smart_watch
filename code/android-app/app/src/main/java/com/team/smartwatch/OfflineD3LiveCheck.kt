@@ -4,6 +4,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 
 internal suspend fun checkOfflineD3Live() = coroutineScope {
     fun frame(bytes: ByteArray): D3Frame {
@@ -128,11 +130,15 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     }
     suspend fun finish() = coroutineContext.job.children.toList().joinAll()
     val submitted = mutableListOf<Pair<Long, Long>>()
-    var beforeSmsRecheck: (() -> Unit)? = null
+    val locationStarted = CompletableDeferred<Unit>()
+    var pendingLocation: CompletableDeferred<Unit>? = null
     val fakeSms = object : LiveSosSms {
         override fun activation() = 1L
         override suspend fun body(): String {
-            beforeSmsRecheck?.invoke()
+            pendingLocation?.let {
+                locationStarted.complete(Unit)
+                it.await()
+            }
             return "fake"
         }
         override fun submit(expectedActivation: Long, uid: String, epoch: Long, eventId: Long, body: String): String {
@@ -172,7 +178,10 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
         initial.copy(id = 3, phase = 3, flags = 2), initial.copy(id = 4, phase = 3, flags = 2))
     watch.pollSafety()
     finish()
-    check(watch.safetyQueue?.events?.size == 4 && ackCount == 2 && submitted == listOf(epoch to 1L))
+    check(watch.safetyQueue?.events?.size == 4 && ackCount == 2 && submitted.isEmpty())
+    watch.pollSafety()
+    finish()
+    check(submitted == listOf(epoch to 1L))
     val active = checkNotNull(watch.safetyQueue).events.first()
     watch.confirmSafetyAction(epoch, active) { joined = true }
     finish()
@@ -201,13 +210,24 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     watch.pollSafety()
     finish()
     check(watch.safetyQueue?.previousUnresolved == true && watch.safetyQueue?.events?.isEmpty() == true && ackCount == 4)
-    // A cancellation during location lookup is visible in the second on-wire query.
+    // Phone ACK and cancellation can use BLE while Android is still obtaining a location.
     eventList = listOf(initial.copy(id = 6))
-    beforeSmsRecheck = { eventList = listOf(initial.copy(id = 6, phase = 3, revision = 3, flags = 2)) }
+    val locating = CompletableDeferred<Unit>()
+    pendingLocation = locating
+    watch.pollSafety()
+    withTimeout(1_000L) {
+        locationStarted.await()
+        while (watch.busy) yield()
+    }
+    val pending = checkNotNull(watch.safetyQueue).events.single()
+    check(pending.acknowledged && watch.canInteract && !locating.isCompleted)
+    watch.cancelSafety(epoch, pending)
+    withTimeout(1_000L) { while (watch.busy) yield() }
+    check(watch.safetyQueue?.events?.single()?.phase == 3)
     watch.pollSafety()
     finish()
-    check(submitted.size == 1 && watch.safetyQueue?.events?.single()?.phase == 3)
-    beforeSmsRecheck = null
+    check(submitted.size == 1 && !locating.isCompleted)
+    pendingLocation = null
     // Foreground resumption baselines old confirmed events even if they have no ACK yet.
     watch.pauseSafetyPolling()
     eventList = listOf(initial.copy(id = 7))

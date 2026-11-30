@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -72,6 +74,10 @@ internal class D3Watch(
         private set
     private val autoSmsGate = LiveSosSmsGate()
     private var safetySession = 0L
+    private data class PendingSafetySms(
+        val activation: Long, val epoch: Long, val events: List<D3SafetyEvent>, val body: Deferred<String>,
+    )
+    private val pendingSafetySms = mutableListOf<PendingSafetySms>()
     private val triedAcks = mutableSetOf<Pair<Long, Long>>()
 
     private var settingsOwner: String? = null
@@ -439,28 +445,10 @@ internal class D3Watch(
         perform(keepSnapshotOnFailure = true, passive = true) {
             try {
                 val session = safetySession
-                var queue = querySafety(uid)
-                val sms = liveSms
-                if (sms != null && session == safetySession && safetyForeground()) {
-                    val activation = sms.activation()
-                    val candidates = autoSmsGate.observe(activation, queue)
-                    if (candidates.isNotEmpty() && !waitingForInteraction) {
-                        val body = sms.body()
-                        if (session == safetySession && safetyForeground() && !waitingForInteraction) {
-                            val originalEpoch = queue.epoch
-                            queue = querySafety(uid, returnWireQueue = true)
-                            for (event in candidates) {
-                                if (!connected || session != safetySession || !safetyForeground() ||
-                                    waitingForInteraction || queue.epoch != originalEpoch) break
-                                val latest = queue.events.firstOrNull { it.id == event.id }
-                                if (latest?.revision != event.revision || latest.phase != 2 || !latest.active) continue
-                                val result = runCatching { sms.submit(activation, uid, originalEpoch, event.id, body) }
-                                    .getOrDefault("短信提交结果待确认，请在手机上核对")
-                                autoSmsMessage = "SOS #${event.id} · $result"
-                            }
-                            queue = safetyQueue ?: queue
-                        }
-                    }
+                val wireQueue = querySafety(uid, returnWireQueue = true)
+                val queue = checkNotNull(safetyQueue)
+                if (session == safetySession && safetyForeground()) {
+                    updateAutomaticSafetySms(uid, queue, wireQueue)
                 }
                 val revisions = queue.events.map { it.id to it.revision }.toSet()
                 triedAcks.retainAll(revisions)
@@ -477,6 +465,40 @@ internal class D3Watch(
                 safetyMessage = error.message ?: "SOS 查询失败，等待重新读取"
             }
         }
+    }
+
+    private suspend fun updateAutomaticSafetySms(uid: String, queue: D3SafetyQueue, wireQueue: D3SafetyQueue) {
+        val sms = liveSms ?: return
+        val activation = sms.activation()
+        val waiting = pendingSafetySms.iterator()
+        while (waiting.hasNext()) {
+            val batch = waiting.next()
+            val active = batch.events.filter { event ->
+                wireQueue.events.any { it.id == event.id && it.revision == event.revision && it.phase == 2 && it.active } &&
+                    queue.events.any { it.id == event.id && it.revision == event.revision && it.phase == 2 && it.active }
+            }
+            if (batch.activation != activation || batch.epoch != wireQueue.epoch || active.isEmpty()) {
+                batch.body.cancel()
+                waiting.remove()
+                autoSmsMessage = "求助或短信设置已变化，短信未提交"
+                continue
+            }
+            if (waitingForInteraction || !batch.body.isCompleted) continue
+            waiting.remove()
+            // An already completed Deferred returns immediately. The current wire read just revalidated the event.
+            val body = batch.body.await()
+            for (event in active) {
+                val result = runCatching { sms.submit(activation, uid, batch.epoch, event.id, body) }
+                    .getOrDefault("短信提交结果待确认，请在手机上核对")
+                autoSmsMessage = "SOS #${event.id} · $result"
+            }
+        }
+        val candidates = autoSmsGate.observe(activation, queue)
+        if (candidates.isEmpty()) return
+        // Keep polling and acknowledging the watch while Android obtains a phone location.
+        val body = scope.async { sms.body() }
+        pendingSafetySms += PendingSafetySms(activation, queue.epoch, candidates, body)
+        autoSmsMessage = "正在获取位置并准备 SOS 短信"
     }
 
     fun cancelSafety(epoch: Long, event: D3SafetyEvent) =
@@ -561,6 +583,11 @@ internal class D3Watch(
     fun pauseSafetyPolling() {
         safetySession++
         autoSmsGate.reset()
+        if (pendingSafetySms.isNotEmpty()) {
+            pendingSafetySms.forEach { it.body.cancel() }
+            pendingSafetySms.clear()
+            autoSmsMessage = "前台求助处理已暂停，短信未提交"
+        }
         deferredAction = null
         safetyCurrent = false
     }
@@ -578,9 +605,8 @@ internal class D3Watch(
 
     fun close() {
         connected = false
-        deferredAction = null
+        pauseSafetyPolling()
         health = null
-        safetyCurrent = false
         job?.cancel()
         diagnostics?.select(D3Fault.NONE)
         client.trace(if (unconfirmed) "连接关闭 · 校时结果待确认" else "连接关闭")
