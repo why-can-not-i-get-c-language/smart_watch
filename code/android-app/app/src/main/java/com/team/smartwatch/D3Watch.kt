@@ -35,8 +35,10 @@ internal class D3Watch(
     val diagnostics: D3CalibrationDiagnostics? = null,
     private val featureStore: D3FeatureStore = D3FeatureStore(),
     private val safetyForeground: () -> Boolean = { true },
+    private val safetyMonitorActive: () -> Boolean = { false },
     private val liveSms: LiveSosSms? = null,
     private val rememberSafety: suspend (String, D3SafetyQueue) -> D3SafetyQueue = { _, queue -> queue },
+    private val safetyAlert: ((String, Long, Long, Boolean) -> Unit)? = null,
 ) {
     private data class DeferredAction(
         val keepSnapshot: Boolean, val history: Boolean, val run: suspend () -> Unit,
@@ -73,6 +75,9 @@ internal class D3Watch(
     var autoSmsMessage by mutableStateOf<String?>(null)
         private set
     private val autoSmsGate = LiveSosSmsGate()
+    private val alertGate = LiveSosSmsGate()
+    private val visibleAlerts = mutableSetOf<Pair<Long, Long>>()
+    private fun canReceiveSafety() = safetyForeground() || safetyMonitorActive()
     private var safetySession = 0L
     private data class PendingSafetySms(
         val activation: Long, val epoch: Long, val events: List<D3SafetyEvent>, var body: Deferred<String>? = null,
@@ -442,19 +447,20 @@ internal class D3Watch(
 
     fun pollSafety() {
         val uid = identity?.uid ?: return
-        if (rawUsed || safetySupported == false || !safetyForeground()) return
+        if (rawUsed || safetySupported == false || !canReceiveSafety()) return
         perform(keepSnapshotOnFailure = true, passive = true) {
             try {
                 val session = safetySession
                 val wireQueue = querySafety(uid, returnWireQueue = true)
                 val queue = checkNotNull(safetyQueue)
-                if (session == safetySession && safetyForeground()) {
+                if (session == safetySession && canReceiveSafety()) {
+                    updateSafetyAlerts(uid, queue)
                     updateAutomaticSafetySms(uid, queue, wireQueue)
                 }
                 val revisions = queue.events.map { it.id to it.revision }.toSet()
                 triedAcks.retainAll(revisions)
                 val pending = queue.events.firstOrNull { !it.acknowledged && (it.id to it.revision) !in triedAcks }
-                if (pending != null && !waitingForInteraction && safetyForeground() && services?.supports(D3Command.ACK_SAFETY_EVENT) != false) {
+                if (pending != null && !waitingForInteraction && canReceiveSafety() && services?.supports(D3Command.ACK_SAFETY_EVENT) != false) {
                     triedAcks.add(pending.id to pending.revision)
                     val confirmed = safetyMutation(uid, queue.epoch, pending, cancel = false)
                     saveSafety(uid, queue.copy(events = queue.events.map { if (it.id == confirmed.id) confirmed else it }))
@@ -465,6 +471,22 @@ internal class D3Watch(
                 safetyCurrent = false
                 safetyMessage = error.message ?: "SOS 查询失败，等待重新读取"
             }
+        }
+    }
+
+    private fun updateSafetyAlerts(uid: String, queue: D3SafetyQueue) {
+        val notify = safetyAlert ?: return
+        val previous = visibleAlerts.iterator()
+        while (previous.hasNext()) {
+            val (epoch, id) = previous.next()
+            if (epoch != queue.epoch || queue.events.none { it.id == id && it.phase == 2 && it.active }) {
+                notify(uid, epoch, id, false)
+                previous.remove()
+            }
+        }
+        for (event in alertGate.observe(1L, queue)) {
+            notify(uid, queue.epoch, event.id, true)
+            visibleAlerts += queue.epoch to event.id
         }
     }
 
@@ -489,7 +511,7 @@ internal class D3Watch(
                 autoSmsMessage = "求助或短信设置已变化，短信未提交"
                 continue
             }
-            if (!safetyScreenVisible || waitingForInteraction) continue
+            if (!safetyScreenVisible || !safetyForeground() || waitingForInteraction) continue
             val preparation = batch.body
             if (preparation == null) {
                 // Keep receiving and acknowledging watch events while Android obtains a location.
@@ -565,7 +587,7 @@ internal class D3Watch(
                 val page = readExtension(uid, D3Command.GET_SAFETY_EVENTS,
                     payload = { d3SafetyQuery(epoch, cursor) }) { d3SafetyPage(it, epoch, cursor) }
                 epoch = page.epoch
-                check(safetyForeground()) { "手机前台 SOS 查询已暂停" }
+                check(canReceiveSafety()) { "手机 SOS 监听已暂停" }
                 cursor = page.next
                 events.addAll(page.events)
                 require(events.size <= 8) { "SOS 队列超过设备容量" }
@@ -601,12 +623,18 @@ internal class D3Watch(
         return d3SafetyMutationResult(reply.payload, epoch, event, cancel)
     }
 
-    fun pauseSafetyPolling() {
-        safetySession++
-        autoSmsGate.reset()
+    fun pauseSafetyUi() {
+        safetyScreenVisible = false
         stopSafetySmsPreparation()
         deferredAction = null
         safetyCurrent = false
+    }
+
+    fun pauseSafetyPolling() {
+        safetySession++
+        autoSmsGate.reset()
+        alertGate.reset()
+        pauseSafetyUi()
     }
 
     fun beforeRawOperation(): Boolean {

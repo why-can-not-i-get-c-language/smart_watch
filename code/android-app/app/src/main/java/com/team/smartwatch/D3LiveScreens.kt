@@ -1,9 +1,15 @@
 package com.team.smartwatch
 
+import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -99,11 +106,11 @@ private data class SafetyConfirmation(val epoch: Long, val event: D3SafetyEvent,
 @Composable
 internal fun D3SafetyScreen(
     watch: D3Watch?, lifecycle: Lifecycle, contacts: List<SosContact>, onContacts: (() -> Unit)?,
-    onBack: () -> Unit, modifier: Modifier, onConnect: () -> Unit,
+    onBack: () -> Unit, modifier: Modifier, onConnect: () -> Unit, monitorActive: Boolean, openRequest: Int,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    DisposableEffect(watch) {
+    DisposableEffect(watch, openRequest) {
         watch?.setSafetyScreenVisible(true)
         onDispose { watch?.setSafetyScreenVisible(false) }
     }
@@ -127,6 +134,7 @@ internal fun D3SafetyScreen(
         }
         Text("打开本页后，已接收的求助会按自动短信设置发送。")
         Text("「手机已接收」表示事件已记录。")
+        LiveSosAlertSettings(monitorActive)
         watch?.autoSmsMessage?.let { Text(it) }
         if (queue?.previousUnresolved == true) Text("手表曾重启，上一轮未结束的 SOS 结果未知。")
         if (availableContacts.isEmpty()) {
@@ -189,6 +197,33 @@ internal fun D3SafetyScreen(
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("返回") } },
         )
     }
+}
+
+@Composable
+private fun LiveSosAlertSettings(monitorActive: Boolean) {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(SosNotification.isEnabled(context, live = true)) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        enabled = SosNotification.isEnabled(context, live = true)
+    }
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        enabled = SosNotification.isEnabled(context, live = true)
+    }
+    Text(when {
+        !enabled -> "SOS 通知未允许"
+        monitorActive -> "锁屏 SOS 监听中"
+        else -> "连接手表后可在锁屏时接收 SOS"
+    })
+    OutlinedButton(onClick = {
+        if (Build.VERSION.SDK_INT >= 33 && !asked &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            asked = true
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)))
+    }) { Text(if (enabled) "管理 SOS 通知" else "开启 SOS 通知") }
 }
 
 @Composable

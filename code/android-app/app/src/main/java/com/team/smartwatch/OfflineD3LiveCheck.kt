@@ -130,6 +130,9 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     }
     suspend fun finish() = coroutineContext.job.children.toList().joinAll()
     val submitted = mutableListOf<Pair<Long, Long>>()
+    val alerts = mutableListOf<Triple<Long, Long, Boolean>>()
+    var foreground = true
+    var monitoring = false
     val locationStarted = CompletableDeferred<Unit>()
     var pendingLocation: CompletableDeferred<Unit>? = null
     var locationReads = 0
@@ -149,9 +152,13 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
             return "fake SMS submitted"
         }
     }
-    fun watch() = D3Watch(this, client(), { true }, false, {}, liveSms = fakeSms, rememberSafety = { _, queue ->
-        mergeD3SafetyQueue(eventStore, queue).also { eventStore = it }
-    })
+    fun watch() = D3Watch(this, client(), { true }, false, {}, safetyForeground = { foreground },
+        safetyMonitorActive = { monitoring }, liveSms = fakeSms, rememberSafety = { _, queue ->
+            mergeD3SafetyQueue(eventStore, queue).also { eventStore = it }
+        }, safetyAlert = { uid, e, id, active ->
+            check(uid.isNotBlank())
+            alerts += Triple(e, id, active)
+        })
     var watch = watch()
     watch.refresh()
     finish()
@@ -176,16 +183,29 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     watch.pollSafety()
     finish()
     check(ackCount == 1)
+    foreground = false
+    watch.pauseSafetyUi()
+    watch.setSafetyScreenVisible(true)
     eventList = listOf(initial, initial.copy(id = 2, phase = 3, flags = 2),
         initial.copy(id = 3, phase = 3, flags = 2), initial.copy(id = 4, phase = 3, flags = 2))
+    // A stopped monitor must not do work when the UI is unavailable.
+    watch.pollSafety()
+    finish()
+    check(ackCount == 1 && alerts.isEmpty())
+    monitoring = true
     watch.pollSafety()
     finish()
     check(watch.safetyQueue?.events?.size == 4 && ackCount == 2 && submitted.isEmpty())
+    check(alerts == listOf(Triple(epoch, 1L, true)))
+    watch.pollSafety()
+    finish()
+    check(submitted.isEmpty() && locationReads == 0 && alerts.size == 1)
+    // A visible composable is insufficient in the background. Resume the UI before sending.
+    watch.pauseSafetyUi()
+    foreground = true
     watch.pollSafety()
     finish()
     check(submitted.isEmpty() && locationReads == 0)
-    // A temporary pause keeps a received event while the same connection stays alive.
-    watch.pauseSafetyPolling()
     watch.setSafetyScreenVisible(true)
     watch.pollSafety()
     finish()
@@ -215,6 +235,7 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     watch.pollSafety()
     finish()
     check(ackCount == 3 && watch.safetyQueue?.events?.first()?.acknowledged == true && submitted.size == 1)
+    check(alerts == listOf(Triple(epoch, 1L, true), Triple(epoch, 1L, false)))
     watch.confirmSafetyAction(epoch, active) { error("A cancelled revision cannot launch an action") }
     finish()
     check(cancelCount == 1)

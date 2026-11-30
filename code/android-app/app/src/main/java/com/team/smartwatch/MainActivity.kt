@@ -45,6 +45,7 @@ private enum class BleEntryAction { BROWSE, CONNECT_FAVORITE, SCAN }
 private enum class PhonePage { HISTORY, WEATHER, CONTACTS, HEALTH, SAFETY }
 
 class MainActivity : ComponentActivity() {
+    private var liveSosNotificationOpen by mutableIntStateOf(0)
     private var sosNotificationOpen by mutableIntStateOf(0)
     private val timeSync by lazy { ViewModelProvider(this)[TimeSyncViewModel::class.java] }
     private val reminder by lazy { ViewModelProvider(this)[ReminderViewModel::class.java] }
@@ -54,12 +55,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (SosNotification.isLiveOpen(intent)) liveSosNotificationOpen++
         if (intent.action == SosNotification.OPEN_SOS) sosNotificationOpen++
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val ble = BleIntegration(this)
+        if (savedInstanceState == null && SosNotification.isLiveOpen(intent)) liveSosNotificationOpen++
         if (savedInstanceState == null && intent.action == SosNotification.OPEN_SOS) sosNotificationOpen++
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
@@ -100,6 +103,13 @@ class MainActivity : ComponentActivity() {
                 val openBle: (BleEntryAction) -> Unit = { action ->
                     bleEntryAction = action
                     showBle = true
+                }
+                LaunchedEffect(liveSosNotificationOpen) {
+                    if (liveSosNotificationOpen > 0) {
+                        returnHome()
+                        showDemo = false
+                        phonePage = PhonePage.SAFETY
+                    }
                 }
                 LaunchedEffect(sosNotificationOpen) {
                     if (sosNotificationOpen > 0) {
@@ -184,7 +194,8 @@ class MainActivity : ComponentActivity() {
                     } else if (phonePage == PhonePage.SAFETY) {
                         D3SafetyScreen(ble.d3Watch, lifecycle, fallSos.contacts,
                             { fallSos.resetContactDraft(); phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding),
-                            onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) })
+                            onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) },
+                            monitorActive = ble.safetyMonitorActive, openRequest = liveSosNotificationOpen)
                     } else if (!demoMode) {
                         homeState.SaveableStateProvider("liveHome") {
                             LiveHomeScreen(

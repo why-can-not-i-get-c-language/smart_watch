@@ -2,6 +2,7 @@ package com.team.smartwatch
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -68,7 +69,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -97,6 +97,12 @@ internal class BleIntegration(private val activity: ComponentActivity) {
     private data class Peripheral(val device: BluetoothDevice, val address: String, val entry: BleScanEntry)
     private data class Service(val uuid: String, val characteristics: List<String>)
     private data class Selection(val address: String, val savedName: String? = null)
+
+    private val monitorOwner = java.util.UUID.randomUUID().toString()
+    val safetyMonitorActive: Boolean get() = WatchSosMonitorService.isActive(monitorOwner)
+
+    private fun safetyUiActive(): Boolean = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        !activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
     private val liveSosSms = PhoneSosSms(activity.applicationContext)
     private val safetyLedger = D3SafetyLedger(activity.applicationContext)
@@ -167,17 +173,20 @@ internal class BleIntegration(private val activity: ComponentActivity) {
             ContextCompat.RECEIVER_EXPORTED,
         )
         activity.lifecycleScope.launch {
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                while (true) {
+            while (true) {
+                if (safetyUiActive() || safetyMonitorActive) {
                     d3Watch?.takeIf { connectingOrConnected }?.pollSafety()
-                    delay(500L)
                 }
+                delay(500L)
             }
         }
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onResume(owner: LifecycleOwner) = refreshBluetoothState()
+            override fun onResume(owner: LifecycleOwner) {
+                refreshBluetoothState()
+                if (connectingOrConnected) WatchSosMonitorService.start(activity.applicationContext, monitorOwner)
+            }
 
-            override fun onPause(owner: LifecycleOwner) { d3Watch?.pauseSafetyPolling() }
+            override fun onPause(owner: LifecycleOwner) { d3Watch?.pauseSafetyUi() }
 
             override fun onStop(owner: LifecycleOwner) = leaveScreen()
 
@@ -688,6 +697,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
             }
             gatt = connection
             connectingOrConnected = true
+            WatchSosMonitorService.start(activity.applicationContext, monitorOwner)
             connectionStatus = if (automatic) "正在自动连接收藏设备…" else "正在连接…"
             handler.postDelayed(connectionDeadline, 15_000L)
         } catch (_: SecurityException) {
@@ -762,8 +772,11 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                     address in unconfirmedTime, { pending ->
                         if (pending) unconfirmedTime.add(address) else unconfirmedTime.remove(address)
                     }, diagnostics = d3Diagnostics, featureStore = featureStore,
-                    safetyForeground = { activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
-                    liveSms = liveSosSms, rememberSafety = safetyLedger::remember)
+                    safetyForeground = ::safetyUiActive, safetyMonitorActive = { safetyMonitorActive },
+                    liveSms = liveSosSms, rememberSafety = safetyLedger::remember,
+                    safetyAlert = { uid, epoch, id, active ->
+                        SosNotification.updateLive(activity.applicationContext, uid, epoch, id, active)
+                    })
                 d3Watch = watch
                 channel.onReady = watch::transportReady
                 channel.onReceived = client::receive
@@ -831,6 +844,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
 
     private fun closeConnection(message: String?) {
         handler.removeCallbacks(connectionDeadline)
+        WatchSosMonitorService.stop(activity.applicationContext, monitorOwner)
         val connection = gatt
         gatt = null
         d3Watch?.close()
