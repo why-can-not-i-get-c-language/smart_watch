@@ -86,6 +86,8 @@ static uint8_t keys_blocked;
 
 /* 电池工具页：在汇总/ADC详情间切换。 */
 static bool battery_show_summary = true;
+/* BLE工具页切换协议计数；RTC CALL只统计调用，不代表校时成功。 */
+static bool ble_show_protocol_counts;
 static watch_status_t reminder_action_status = WATCH_OK;
 static uint32_t reminder_draft_seconds = SETTINGS_REMINDER_MIN_SECONDS;
 static bool reminder_draft_loaded;
@@ -483,6 +485,19 @@ static void draw_ppg_detail(void)
 
 static void draw_ble_detail(void)
 {
+    if (ble_show_protocol_counts) {
+        phone_sync_state_t sync;
+        (void)phone_sync_get_state(&sync);
+        text(2U, 0U, "D3 COUNTERS");
+        text(2U, 8U, "RTC CALL"); number(62U, 8U, sync.rtc_writes);
+        text(2U, 16U, "REPLAY"); number(62U, 16U, sync.replays);
+        text(2U, 24U, "ACCEPT"); number(62U, 24U, sync.accepted);
+        text(2U, 32U, "SEQ"); number(62U, 32U, sync.highest_sequence);
+        text(2U, 40U, "EXEC"); number(62U, 40U, sync.executing ? 1U : 0U);
+        text(2U, 48U, "UART RST"); number(62U, 48U, sync.uart_resets);
+        text(2U, 56U, "MENU PAGE KEY BACK");
+        return;
+    }
     ble_link_state_t state;
     (void)ble_link_get_state(&state);
     text(2U, 0U, "BLE D3 CHECK");
@@ -510,7 +525,7 @@ static void draw_ble_detail(void)
     text(2U, 56U, phone_sync_status_silence_test_enabled() ?
          "MENU MUTE ON K BACK" : "MENU MUTE OFF K BACK");
 #else
-    text(2U, 56U, "D3 FRAMES KEY BACK");
+    text(2U, 56U, "MENU D3 KEY BACK");
 #endif
 }
 
@@ -1041,6 +1056,9 @@ void watch_ui_notify_button(uint32_t event, uint32_t now_ms)
                 if (tool_selection == TOOL_BAT) {
                     battery_show_summary = true;
                 }
+                if (tool_selection == TOOL_BLE) {
+                    ble_show_protocol_counts = false;
+                }
                 last_refresh_ms = now_ms - 1000U;
                 return;
             }
@@ -1210,10 +1228,16 @@ void watch_ui_notify_button(uint32_t event, uint32_t now_ms)
                     phone_sync_toggle_status_silence_test();
                     last_refresh_ms = now_ms - 1000U;
                 }
+#else
+                if ((event & BUTTON_MENU_SHORT) != 0U &&
+                    (event & (BUTTON_MENU_LONG | BUTTON_SOS_LONG | BUTTON_BOARD_LONG)) == 0U) {
+                    ble_show_protocol_counts = !ble_show_protocol_counts;
+                    last_refresh_ms = now_ms - 1000U;
+                }
 #endif
                 return;
             }
-            /* TOOL_BLE, TOOL_PPG, TOOL_BAT, TOOL_HAPTIC 不额外处理事件，只显示状态。 */
+            /* 未匹配的工具事件只保留当前显示。 */
             return;
         }
     }
