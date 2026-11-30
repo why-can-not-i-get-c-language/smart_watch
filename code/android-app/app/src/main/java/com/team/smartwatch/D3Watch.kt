@@ -75,8 +75,9 @@ internal class D3Watch(
     private val autoSmsGate = LiveSosSmsGate()
     private var safetySession = 0L
     private data class PendingSafetySms(
-        val activation: Long, val epoch: Long, val events: List<D3SafetyEvent>, val body: Deferred<String>,
+        val activation: Long, val epoch: Long, val events: List<D3SafetyEvent>, var body: Deferred<String>? = null,
     )
+    private var safetyScreenVisible = false
     private val pendingSafetySms = mutableListOf<PendingSafetySms>()
     private val triedAcks = mutableSetOf<Pair<Long, Long>>()
 
@@ -470,6 +471,11 @@ internal class D3Watch(
     private suspend fun updateAutomaticSafetySms(uid: String, queue: D3SafetyQueue, wireQueue: D3SafetyQueue) {
         val sms = liveSms ?: return
         val activation = sms.activation()
+        val candidates = autoSmsGate.observe(activation, queue)
+        if (candidates.isNotEmpty()) {
+            pendingSafetySms += PendingSafetySms(activation, queue.epoch, candidates)
+            autoSmsMessage = "已接收 SOS，等待打开「手表 SOS」"
+        }
         val waiting = pendingSafetySms.iterator()
         while (waiting.hasNext()) {
             val batch = waiting.next()
@@ -478,27 +484,42 @@ internal class D3Watch(
                     queue.events.any { it.id == event.id && it.revision == event.revision && it.phase == 2 && it.active }
             }
             if (batch.activation != activation || batch.epoch != wireQueue.epoch || active.isEmpty()) {
-                batch.body.cancel()
+                batch.body?.cancel()
                 waiting.remove()
                 autoSmsMessage = "求助或短信设置已变化，短信未提交"
                 continue
             }
-            if (waitingForInteraction || !batch.body.isCompleted) continue
+            if (!safetyScreenVisible || waitingForInteraction) continue
+            val preparation = batch.body
+            if (preparation == null) {
+                // Keep receiving and acknowledging watch events while Android obtains a location.
+                batch.body = scope.async { sms.body() }
+                autoSmsMessage = "正在获取位置并准备 SOS 短信"
+                continue
+            }
+            if (!preparation.isCompleted) continue
             waiting.remove()
-            // An already completed Deferred returns immediately. The current wire read just revalidated the event.
-            val body = batch.body.await()
+            // The preparation is complete and the current wire read just revalidated the event.
+            val body = preparation.await()
             for (event in active) {
                 val result = runCatching { sms.submit(activation, uid, batch.epoch, event.id, body) }
                     .getOrDefault("短信提交结果待确认，请在手机上核对")
                 autoSmsMessage = "SOS #${event.id} · $result"
             }
         }
-        val candidates = autoSmsGate.observe(activation, queue)
-        if (candidates.isEmpty()) return
-        // Keep polling and acknowledging the watch while Android obtains a phone location.
-        val body = scope.async { sms.body() }
-        pendingSafetySms += PendingSafetySms(activation, queue.epoch, candidates, body)
-        autoSmsMessage = "正在获取位置并准备 SOS 短信"
+    }
+
+    fun setSafetyScreenVisible(visible: Boolean) {
+        safetyScreenVisible = visible
+        if (!visible) stopSafetySmsPreparation()
+    }
+
+    private fun stopSafetySmsPreparation() {
+        for (batch in pendingSafetySms) {
+            batch.body?.cancel()
+            batch.body = null
+        }
+        if (pendingSafetySms.isNotEmpty()) autoSmsMessage = "已接收 SOS，等待打开「手表 SOS」"
     }
 
     fun cancelSafety(epoch: Long, event: D3SafetyEvent) =
@@ -583,11 +604,7 @@ internal class D3Watch(
     fun pauseSafetyPolling() {
         safetySession++
         autoSmsGate.reset()
-        if (pendingSafetySms.isNotEmpty()) {
-            pendingSafetySms.forEach { it.body.cancel() }
-            pendingSafetySms.clear()
-            autoSmsMessage = "前台求助处理已暂停，短信未提交"
-        }
+        stopSafetySmsPreparation()
         deferredAction = null
         safetyCurrent = false
     }
@@ -599,6 +616,8 @@ internal class D3Watch(
         rawUsed = true
         health = null
         pauseSafetyPolling()
+        pendingSafetySms.clear()
+        autoSmsMessage = null
         message = "正在使用原始串口通道，可重新读取 D3 状态"
         return true
     }
@@ -606,6 +625,8 @@ internal class D3Watch(
     fun close() {
         connected = false
         pauseSafetyPolling()
+        pendingSafetySms.clear()
+        autoSmsMessage = null
         health = null
         job?.cancel()
         diagnostics?.select(D3Fault.NONE)

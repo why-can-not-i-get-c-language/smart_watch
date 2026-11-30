@@ -132,9 +132,11 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     val submitted = mutableListOf<Pair<Long, Long>>()
     val locationStarted = CompletableDeferred<Unit>()
     var pendingLocation: CompletableDeferred<Unit>? = null
+    var locationReads = 0
     val fakeSms = object : LiveSosSms {
         override fun activation() = 1L
         override suspend fun body(): String {
+            locationReads++
             pendingLocation?.let {
                 locationStarted.complete(Unit)
                 it.await()
@@ -181,7 +183,28 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     check(watch.safetyQueue?.events?.size == 4 && ackCount == 2 && submitted.isEmpty())
     watch.pollSafety()
     finish()
-    check(submitted == listOf(epoch to 1L))
+    check(submitted.isEmpty() && locationReads == 0)
+    // A temporary pause keeps a received event while the same connection stays alive.
+    watch.pauseSafetyPolling()
+    watch.setSafetyScreenVisible(true)
+    watch.pollSafety()
+    finish()
+    check(submitted.isEmpty() && locationReads == 1)
+    watch.setSafetyScreenVisible(false)
+    watch.pollSafety()
+    finish()
+    check(submitted.isEmpty() && locationReads == 1)
+    watch.setSafetyScreenVisible(true)
+    watch.pollSafety()
+    finish()
+    watch.pollSafety()
+    finish()
+    check(submitted == listOf(epoch to 1L) && locationReads == 2)
+    watch.setSafetyScreenVisible(false)
+    watch.setSafetyScreenVisible(true)
+    watch.pollSafety()
+    finish()
+    check(submitted == listOf(epoch to 1L) && locationReads == 2)
     val active = checkNotNull(watch.safetyQueue).events.first()
     watch.confirmSafetyAction(epoch, active) { joined = true }
     finish()
@@ -212,6 +235,7 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     check(watch.safetyQueue?.previousUnresolved == true && watch.safetyQueue?.events?.isEmpty() == true && ackCount == 4)
     // Phone ACK and cancellation can use BLE while Android is still obtaining a location.
     eventList = listOf(initial.copy(id = 6))
+    watch.setSafetyScreenVisible(true)
     val locating = CompletableDeferred<Unit>()
     pendingLocation = locating
     watch.pollSafety()
@@ -228,9 +252,21 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     finish()
     check(submitted.size == 1 && !locating.isCompleted)
     pendingLocation = null
+    watch.setSafetyScreenVisible(false)
+    eventList = listOf(initial.copy(id = 8))
+    watch.pollSafety()
+    finish()
+    val readsBeforeCancel = locationReads
+    eventList = listOf(initial.copy(id = 8, phase = 3, revision = 3, flags = 2))
+    watch.pollSafety()
+    finish()
+    watch.setSafetyScreenVisible(true)
+    watch.pollSafety()
+    finish()
+    check(submitted.size == 1 && locationReads == readsBeforeCancel)
     // Foreground resumption baselines old confirmed events even if they have no ACK yet.
     watch.pauseSafetyPolling()
-    eventList = listOf(initial.copy(id = 7))
+    eventList = listOf(initial.copy(id = 9))
     watch.pollSafety()
     finish()
     check(submitted.size == 1)

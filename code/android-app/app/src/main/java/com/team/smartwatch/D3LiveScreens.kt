@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +103,10 @@ internal fun D3SafetyScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    DisposableEffect(watch) {
+        watch?.setSafetyScreenVisible(true)
+        onDispose { watch?.setSafetyScreenVisible(false) }
+    }
     val queue = watch?.safetyQueue
     val ready = watch?.safetyCurrent == true && watch.canInteract
     val availableContacts = contacts.withoutDemoContacts().filter { contactError(it.name, it.phone) == null }
@@ -120,7 +125,8 @@ internal fun D3SafetyScreen(
         } else {
             Text(watch.safetyMessage)
         }
-        Text("手机在前台时查询。「手机已接收」表示事件已记录。")
+        Text("打开本页后，已接收的求助会按自动短信设置发送。")
+        Text("「手机已接收」表示事件已记录。")
         watch?.autoSmsMessage?.let { Text(it) }
         if (queue?.previousUnresolved == true) Text("手表曾重启，上一轮未结束的 SOS 结果未知。")
         if (availableContacts.isEmpty()) {

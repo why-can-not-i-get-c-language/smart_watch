@@ -99,7 +99,7 @@ internal fun EmergencyContactScreen(
                 })
                 Text("允许自动群发 SOS 短信")
             }
-            Text("保存并授权后，App 在前台收到手表确认的 SOS 时，会自动向所有已保存联系人发短信。")
+            Text("保存并授权后，手机先接收已确认的 SOS。打开「手表 SOS」页面时，自动向所有已保存联系人发送预设短信和位置。")
             Text(if (model.liveAutoSmsEnabled) "自动短信设置已开启" else "自动短信设置未开启")
             SosLocationPermission(demonstration = false)
         }
