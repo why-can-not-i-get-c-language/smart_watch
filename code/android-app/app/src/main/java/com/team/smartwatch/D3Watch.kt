@@ -33,6 +33,7 @@ internal class D3Watch(
     val diagnostics: D3CalibrationDiagnostics? = null,
     private val featureStore: D3FeatureStore = D3FeatureStore(),
     private val safetyForeground: () -> Boolean = { true },
+    private val liveSms: LiveSosSms? = null,
     private val rememberSafety: suspend (String, D3SafetyQueue) -> D3SafetyQueue = { _, queue -> queue },
 ) {
     private data class DeferredAction(
@@ -67,6 +68,10 @@ internal class D3Watch(
         private set
     var safetyMessage by mutableStateOf("等待手表 SOS 查询")
         private set
+    var autoSmsMessage by mutableStateOf<String?>(null)
+        private set
+    private val autoSmsGate = LiveSosSmsGate()
+    private var safetySession = 0L
     private val triedAcks = mutableSetOf<Pair<Long, Long>>()
 
     private var settingsOwner: String? = null
@@ -433,7 +438,30 @@ internal class D3Watch(
         if (rawUsed || safetySupported == false || !safetyForeground()) return
         perform(keepSnapshotOnFailure = true, passive = true) {
             try {
-                val queue = querySafety(uid)
+                val session = safetySession
+                var queue = querySafety(uid)
+                val sms = liveSms
+                if (sms != null && session == safetySession && safetyForeground()) {
+                    val activation = sms.activation()
+                    val candidates = autoSmsGate.observe(activation, queue)
+                    if (candidates.isNotEmpty() && !waitingForInteraction) {
+                        val body = sms.body()
+                        if (session == safetySession && safetyForeground() && !waitingForInteraction) {
+                            val originalEpoch = queue.epoch
+                            queue = querySafety(uid, returnWireQueue = true)
+                            for (event in candidates) {
+                                if (!connected || session != safetySession || !safetyForeground() ||
+                                    waitingForInteraction || queue.epoch != originalEpoch) break
+                                val latest = queue.events.firstOrNull { it.id == event.id }
+                                if (latest?.revision != event.revision || latest.phase != 2 || !latest.active) continue
+                                val result = runCatching { sms.submit(activation, uid, originalEpoch, event.id, body) }
+                                    .getOrDefault("短信提交结果待确认，请在手机上核对")
+                                autoSmsMessage = "SOS #${event.id} · $result"
+                            }
+                            queue = safetyQueue ?: queue
+                        }
+                    }
+                }
                 val revisions = queue.events.map { it.id to it.revision }.toSet()
                 triedAcks.retainAll(revisions)
                 val pending = queue.events.firstOrNull { !it.acknowledged && (it.id to it.revision) !in triedAcks }
@@ -485,7 +513,7 @@ internal class D3Watch(
         }
     }
 
-    private suspend fun querySafety(uid: String): D3SafetyQueue {
+    private suspend fun querySafety(uid: String, returnWireQueue: Boolean = false): D3SafetyQueue {
         suspend fun fetch(): D3SafetyQueue {
             var epoch = 0L
             var cursor = 0L
@@ -511,7 +539,7 @@ internal class D3Watch(
         val saved = saveSafety(uid, queue)
         safetyMessage = if (saved.events.isEmpty()) "手表暂无 SOS 事件" else "已读取手表 SOS 事件"
         safetyCurrent = true
-        return saved
+        return if (returnWireQueue) queue else saved
     }
 
     private suspend fun saveSafety(uid: String, queue: D3SafetyQueue): D3SafetyQueue {
@@ -531,6 +559,8 @@ internal class D3Watch(
     }
 
     fun pauseSafetyPolling() {
+        safetySession++
+        autoSmsGate.reset()
         deferredAction = null
         safetyCurrent = false
     }
@@ -541,7 +571,7 @@ internal class D3Watch(
         snapshot = null
         rawUsed = true
         health = null
-        safetyCurrent = false
+        pauseSafetyPolling()
         message = "正在使用原始串口通道，可重新读取 D3 状态"
         return true
     }

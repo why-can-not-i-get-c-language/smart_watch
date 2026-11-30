@@ -6,8 +6,6 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +29,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun D3HealthScreen(
@@ -93,10 +92,9 @@ private val healthQuality = listOf("无样本", "无接触", "预热", "满量�
     "信号可供分析", "数据错误", "环境光过强", "传感器读取错误", "读取超时", "样本已过期")
 private val healthMeasurement = listOf("无信号", "采集中", "分析中", "至少一项结果有效", "本次测量未通过质量检查")
 
-private enum class SafetyAction(val label: String) { CANCEL("取消手表 SOS"), DIAL("打开拨号"), MESSAGE("撰写短信") }
+private enum class SafetyAction(val label: String) { CANCEL("取消手表 SOS"), MESSAGE("撰写短信") }
 private data class SafetyConfirmation(val epoch: Long, val event: D3SafetyEvent, val action: SafetyAction, val contact: SosContact? = null)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun D3SafetyScreen(
     watch: D3Watch?, lifecycle: Lifecycle, contacts: List<SosContact>, onContacts: (() -> Unit)?,
@@ -122,7 +120,8 @@ internal fun D3SafetyScreen(
         } else {
             Text(watch.safetyMessage)
         }
-        Text("手机在前台时查询。手表显示「手机已接收」表示事件已记录。")
+        Text("手机在前台时查询。「手机已接收」表示事件已记录。")
+        watch?.autoSmsMessage?.let { Text(it) }
         if (queue?.previousUnresolved == true) Text("手表曾重启，上一轮未结束的 SOS 结果未知。")
         if (availableContacts.isEmpty()) {
             Text("请先保存紧急联系人。")
@@ -142,13 +141,9 @@ internal fun D3SafetyScreen(
             if (event.phase == 2) {
                 availableContacts.forEach { contact ->
                     Text("${contact.name} · ${contact.maskedPhone}")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(SafetyAction.DIAL, SafetyAction.MESSAGE).forEach { action ->
-                            OutlinedButton(enabled = ready, onClick = {
-                                confirmation = SafetyConfirmation(queue.epoch, event, action, contact)
-                            }) { Text(action.label) }
-                        }
-                    }
+                    OutlinedButton(enabled = ready, onClick = {
+                        confirmation = SafetyConfirmation(queue.epoch, event, SafetyAction.MESSAGE, contact)
+                    }) { Text(SafetyAction.MESSAGE.label) }
                 }
             }
         }
@@ -158,27 +153,28 @@ internal fun D3SafetyScreen(
         AlertDialog(
             onDismissRequest = { confirmation = null },
             title = { Text(selected.action.label) },
-            text = { Text(selected.contact?.let { "${it.name} · ${it.maskedPhone}。请在系统页面完成操作。" }
+            text = { Text(selected.contact?.let { "${it.name} · ${it.maskedPhone}。如已启用自动发送，请先核对状态，再决定是否手动发送。" }
                 ?: "将在手表上结束本次 SOS。") },
             confirmButton = {
                 TextButton(enabled = ready, onClick = {
                     confirmation = null
                     handoff = null
                     if (selected.action == SafetyAction.CANCEL) watch?.cancelSafety(selected.epoch, selected.event)
-                    else watch?.confirmSafetyAction(selected.epoch, selected.event) {
-                        if (scope.isActive && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                            val contact = checkNotNull(selected.contact)
-                            val sms = selected.action == SafetyAction.MESSAGE
-                            val intent = Intent(if (sms) Intent.ACTION_SENDTO else Intent.ACTION_DIAL,
-                                Uri.fromParts(if (sms) "smsto" else "tel", contact.phone, null))
-                            if (sms) intent.putExtra("sms_body", "我的手表发出了 SOS，请尽快联系我。")
-                            handoff = try {
-                                context.startActivity(intent)
-                                if (sms) "已打开短信编辑器，请核实发送结果。" else "已打开拨号页面，请核实通话结果。"
-                            } catch (_: ActivityNotFoundException) {
-                                "手机没有可用的系统应用"
-                            } catch (_: SecurityException) {
-                                "系统拒绝打开该页面"
+                    else scope.launch {
+                        val body = liveSosSmsBody(context)
+                        watch?.confirmSafetyAction(selected.epoch, selected.event) {
+                            if (scope.isActive && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                val contact = checkNotNull(selected.contact)
+                                val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", contact.phone, null))
+                                    .putExtra("sms_body", body)
+                                handoff = try {
+                                    context.startActivity(intent)
+                                    "已打开短信编辑器，请核实发送结果。"
+                                } catch (_: ActivityNotFoundException) {
+                                    "手机没有可用的短信应用"
+                                } catch (_: SecurityException) {
+                                    "系统拒绝打开短信应用"
+                                }
                             }
                         }
                     }

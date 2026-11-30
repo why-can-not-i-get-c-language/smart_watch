@@ -1,8 +1,7 @@
 package com.team.smartwatch
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,14 +32,6 @@ internal fun JSONArray.decodeContacts(): List<SosContact> = List(length()) { i -
     SosContact(contact.getString("name"), contact.getString("phone"))
 }
 
-internal enum class SosCallStage(val label: String) {
-    NONE("尚未拨号"), DIALING("等待接听"), ANSWERED("已接听"),
-    EXHAUSTED("全部联系人未接听"), INTERRUPTED("拨号中断，等待人工核查"), CANCELLED("已停止拨号"),
-    ENDED_AFTER_ANSWER("已接通后挂断"),
-}
-
-internal enum class SosDialOutcome { ANSWERED, REJECTED, TIMED_OUT }
-
 internal enum class SmsDemoResult(val label: String) {
     SUCCESS("模拟发送成功"),
     FAILURE("模拟发送失败"),
@@ -61,16 +52,15 @@ internal fun contactError(name: String, phone: String): String? = when {
     else -> null
 }
 
-// 辅助入口采用 Android 文本分享；微信安装、版本兼容和发送由手机用户确认。
-internal fun openWeChatShare(context: Context, body: String): Boolean = try {
-    context.startActivity(Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, body)
-        setPackage("com.tencent.mm")
-    })
-    true
-} catch (_: ActivityNotFoundException) {
-    false
-} catch (_: SecurityException) {
-    false
+internal fun sosPreferences(context: Context): SharedPreferences =
+    context.getSharedPreferences("emergency-contact", Context.MODE_PRIVATE)
+
+internal fun loadSosContacts(preferences: SharedPreferences, includeDemo: Boolean = false): List<SosContact> {
+    val stored = preferences.getString("ordered-contacts", null)
+    val contacts = if (stored != null) {
+        runCatching { JSONArray(stored).decodeContacts() }.getOrDefault(emptyList())
+    } else {
+        listOf(SosContact(preferences.getString("name", "").orEmpty(), preferences.getString("phone", "").orEmpty()))
+    }.filter { contactError(it.name, it.phone) == null }
+    return if (includeDemo) contacts else contacts.withoutDemoContacts()
 }

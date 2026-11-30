@@ -1,6 +1,9 @@
 package com.team.smartwatch
 
+import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,8 +20,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
@@ -29,6 +37,17 @@ internal fun EmergencyContactScreen(
     modifier: Modifier,
     demonstration: Boolean = true,
 ) {
+    val context = LocalContext.current
+    var enableOnSave by rememberSaveable { mutableStateOf(model.liveAutoSmsEnabled) }
+    var permissionMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    val requestSms = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) model.saveContact(demonstration = false, autoSms = true)
+        else {
+            enableOnSave = false
+            model.saveContact(demonstration = false)
+            permissionMessage = "手机未允许自动发送短信。可在手表 SOS 页面手动发送。"
+        }
+    }
     BackHandler(onBack = onBack)
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -36,8 +55,7 @@ internal fun EmergencyContactScreen(
     ) {
         OutlinedButton(onClick = onBack) { Text(if (demonstration) "返回 SOS" else "返回首页") }
         Text("紧急联系人", style = MaterialTheme.typography.headlineMedium)
-        Text("列表从上到下排列优先级。最多 ${SOS_CONTACT_LIMIT} 位，联系人保存在本机。")
-        if (!demonstration) Text("保存后，可在「手表 SOS」中选择联系人。")
+        Text("最多 ${SOS_CONTACT_LIMIT} 位，联系人保存在本机。")
         model.draftContacts.forEachIndexed { index, contact ->
             Text("第 ${index + 1} 位", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
@@ -51,7 +69,6 @@ internal fun EmergencyContactScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (index > 0) OutlinedButton(onClick = { model.moveContactUp(index) }) { Text("上移第 ${index + 1} 位") }
                 OutlinedButton(onClick = { model.removeContact(index) }) { Text("移除第 ${index + 1} 位") }
             }
         }
@@ -61,11 +78,28 @@ internal fun EmergencyContactScreen(
         if (demonstration) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Switch(checked = model.draftEnabled, onCheckedChange = { model.draftEnabled = it })
-                Text("自动拨号与短信（模拟）")
+                Text("自动群发短信（模拟）")
             }
-            Text("第一位拒接或 30 秒未接时群发短信，同时继续拨下一位。接通后挂断不新增短信。")
+            Text("手表确认求助后，模拟向全部已保存联系人发送一批短信。")
+        } else if (!BuildConfig.D3_FAULT_INJECTION) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Switch(checked = enableOnSave, onCheckedChange = { enabled ->
+                    enableOnSave = enabled
+                    if (!enabled && model.liveAutoSmsEnabled) model.disableLiveSms()
+                })
+                Text("允许自动群发 SOS 短信")
+            }
+            Text("保存并授权后，手机 App 在前台收到新的已确认 SOS 时，使用默认短信 SIM 卡通知所有已保存联系人。")
+            Text(if (model.liveAutoSmsEnabled) "自动短信设置已开启" else "自动短信设置未开启")
+            SosLocationPermission(demonstration = false)
         }
-        Button(onClick = { model.saveContact(demonstration) }) { Text("保存联系人设置") }
+        Button(onClick = {
+            permissionMessage = null
+            if (!demonstration && enableOnSave && !hasSosSmsPermission(context)) {
+                requestSms.launch(Manifest.permission.SEND_SMS)
+            } else model.saveContact(demonstration, autoSms = !demonstration && enableOnSave)
+        }) { Text("保存联系人设置") }
+        permissionMessage?.let { Text(it) }
         if (demonstration) OutlinedButton(onClick = model::fillDemoContact) { Text("填入 3 位演示联系人") }
         if (model.settingsMessage.isNotEmpty()) Text(model.settingsMessage)
     }

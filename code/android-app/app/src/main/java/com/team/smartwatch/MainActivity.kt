@@ -183,7 +183,7 @@ class MainActivity : ComponentActivity() {
                             onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) })
                     } else if (phonePage == PhonePage.SAFETY) {
                         D3SafetyScreen(ble.d3Watch, lifecycle, fallSos.contacts,
-                            { phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding),
+                            { fallSos.resetContactDraft(); phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding),
                             onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) })
                     } else if (!demoMode) {
                         homeState.SaveableStateProvider("liveHome") {
@@ -196,7 +196,7 @@ class MainActivity : ComponentActivity() {
                                         phonePage = PhonePage.WEATHER
                                     }
                                 },
-                                onEmergencyContacts = if (demoAvailable) null else ({ phonePage = PhonePage.CONTACTS }),
+                                onEmergencyContacts = if (demoAvailable) null else ({ fallSos.resetContactDraft(); phonePage = PhonePage.CONTACTS }),
                                 onDemo = if (demoAvailable) ({ showDemo = true }) else null,
                                 modifier = Modifier.padding(padding),
                             ) {

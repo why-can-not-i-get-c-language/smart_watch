@@ -23,42 +23,35 @@ internal data class SavedSosEvent(
     val hasSmsSnapshot: Boolean,
     val phoneAction: String?,
     val contacts: List<SosContact>,
-    val callStage: SosCallStage,
-    val callIndex: Int,
 ) {
     fun encode(): String = JSONObject().apply {
-        put("version", 2); put("id", id); put("source", source); put("time", time)
+        put("version", 3); put("id", id); put("source", source); put("time", time)
         put("stage", stage.name); put("body", body); put("autoEnabled", autoEnabled)
         put("name", name); put("phone", phone); put("considered", considered)
         put("smsStage", smsStage.name); put("attempts", attempts); put("smsMessage", smsMessage)
         put("hasSmsSnapshot", hasSmsSnapshot); put("phoneAction", phoneAction ?: JSONObject.NULL)
         put("contacts", contacts.encodeContacts())
-        put("callStage", callStage.name)
-        put("callIndex", callIndex)
     }.toString()
 
     companion object {
         fun decode(raw: String): SavedSosEvent = JSONObject(raw).let {
             val version = it.getInt("version")
-            require(version in 1..2) { "Unsupported SOS record version" }
+            require(version in 1..3) { "Unsupported SOS record version" }
             val name = it.getString("name")
             val phone = it.getString("phone")
-            val contacts = if (version == 2) it.getJSONArray("contacts").decodeContacts()
+            val contacts = if (version >= 2) it.getJSONArray("contacts").decodeContacts()
                 else listOf(SosContact(name, phone)).filter { contactError(it.name, it.phone) == null }
             SavedSosEvent(
                 it.getLong("id"), it.getString("source"), it.getString("time"),
                 FallEventStage.valueOf(it.getString("stage")), it.getString("body"),
-                it.getBoolean("autoEnabled") && (version == 2 || it.getBoolean("considered")), name, phone,
+                it.getBoolean("autoEnabled") && (version >= 2 || it.getBoolean("considered")), name, phone,
                 it.getBoolean("considered"), SmsStage.valueOf(it.getString("smsStage")),
-                it.getInt("attempts"), it.getString("smsMessage"), it.getBoolean("hasSmsSnapshot"),
-                if (it.isNull("phoneAction")) null else it.getString("phoneAction"),
+                it.getInt("attempts"), if (version < 3 && it.getInt("attempts") == 0) "此前未提交短信"
+                    else it.getString("smsMessage"), it.getBoolean("hasSmsSnapshot"),
+                it.optString("phoneAction").takeIf { action -> action == "短信" },
                 contacts,
-                if (version == 2) SosCallStage.valueOf(it.getString("callStage")) else SosCallStage.NONE,
-                if (version == 2) it.getInt("callIndex") else -1,
             ).also { record ->
                 require(record.id > 0 && record.attempts >= 0)
-                require(record.callIndex in -1 until contacts.size)
-                if (record.callStage == SosCallStage.DIALING) require(record.callIndex >= 0)
             }
         }
     }

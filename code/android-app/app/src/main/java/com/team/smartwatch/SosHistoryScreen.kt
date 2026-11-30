@@ -33,9 +33,6 @@ internal fun SosHistoryScreen(model: FallSosViewModel, connection: Connection, o
                     Text("事件 #${record.id} · ${record.source}", style = MaterialTheme.typography.titleMedium)
                     Text(record.time)
                     Text(record.stage.label)
-                    if (record.callStage != SosCallStage.NONE) {
-                        Text("模拟拨号：${record.callStage.label} · 已尝试 ${record.callIndex + 1} 位")
-                    }
                     Text(record.smsMessage)
                     Text("短信批次：${record.attempts} · 接收方送达未知")
                     if (record.hasSmsSnapshot) Text("短信收件人：${record.contacts.size} 位")

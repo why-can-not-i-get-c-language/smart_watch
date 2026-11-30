@@ -1,7 +1,6 @@
 package com.team.smartwatch
 
 import android.app.Application
-import android.content.Context
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -12,7 +11,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import org.json.JSONArray
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class FallEventStage(val label: String) {
     COUNTDOWN("疑似跌倒 · 等待手表确认"),
@@ -33,14 +32,12 @@ internal enum class FallEventStage(val label: String) {
 // 仅模拟手表事件和手机用户操作，正式事件 ID、倒计时与补报规则待协议确认。
 class FallSosViewModel(application: Application) : AndroidViewModel(application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val preferences = application.getSharedPreferences("emergency-contact", Context.MODE_PRIVATE)
+    private val preferences = sosPreferences(application)
     private var countdownJob: Job? = null
-    private var callJob: Job? = null
     private var locationJob: Job? = null
     private var eventLocation by mutableStateOf<String?>(null)
     internal var locating by mutableStateOf(false)
         private set
-    private var callDeadline = 0L
     private var smsConsidered = false
     private var eventBody = ""
     private var connection = Connection.DISCONNECTED
@@ -60,13 +57,15 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         private set
     internal var message by mutableStateOf("等待模拟手表事件")
         private set
-    internal var contacts by mutableStateOf(loadContacts())
+    internal var contacts by mutableStateOf(loadSosContacts(preferences, includeDemo = BuildConfig.D3_FAULT_INJECTION))
         private set
-    internal var autoEscalationEnabled by mutableStateOf(preferences.getBoolean("auto-escalation-simulation", false))
+    internal var autoEscalationEnabled by mutableStateOf(preferences.getBoolean("auto-sms-simulation", false))
         private set
     internal var draftContacts by mutableStateOf(contacts.ifEmpty { listOf(SosContact()) })
         private set
     internal var draftEnabled by mutableStateOf(autoEscalationEnabled)
+    internal var liveAutoSmsEnabled by mutableStateOf(liveSosSmsActivation(preferences) != 0L)
+        private set
     internal var settingsMessage by mutableStateOf("")
         private set
     internal var smsStage by mutableStateOf(SmsStage.NOT_SENT)
@@ -79,18 +78,10 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         private set
     internal var smsDemoResult by mutableStateOf(SmsDemoResult.SUCCESS)
         private set
-    internal var shareMessage by mutableStateOf("")
-        private set
     private var eventAutoSmsEnabled = false
     private var eventContactName = ""
     private var eventContactPhone = ""
     internal var eventContacts by mutableStateOf<List<SosContact>>(emptyList())
-        private set
-    internal var callStage by mutableStateOf(SosCallStage.NONE)
-        private set
-    internal var callIndex by mutableIntStateOf(-1)
-        private set
-    internal var callSeconds by mutableIntStateOf(0)
         private set
     private var eventSource = ""
     private var eventTime = ""
@@ -128,7 +119,6 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
                 storageError = "本地求助记录读取或保存失败，已暂停求助操作；请保留数据并检查存储。"
                 loading = false
                 countdownJob?.cancel()
-                callJob?.cancel()
                 stopLocating()
             }
         }
@@ -145,26 +135,17 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         eventContactName = record.name
         eventContactPhone = record.phone
         eventContacts = record.contacts
-        callIndex = record.callIndex
-        callStage = record.callStage
         smsConsidered = record.considered
         smsStage = record.smsStage
         smsAttempts = record.attempts
         smsMessage = record.smsMessage
         phoneAction = record.phoneAction
         smsSnapshot = if (record.hasSmsSnapshot) SosMessage(record.name, record.phone, record.body) else null
-        if (callStage == SosCallStage.DIALING) {
-            callStage = SosCallStage.INTERRUPTED
-            if (smsStage == SmsStage.NOT_SENT) {
-                smsStage = SmsStage.BLOCKED
-                smsMessage = "拨号流程中断，未提交群发短信"
-            }
-        }
         if (smsStage == SmsStage.SENDING) {
             smsStage = SmsStage.UNKNOWN
             smsConsidered = true
             smsMessage = "发送过程被中断，结果未知；不自动补发"
-        } else if (stage == FallEventStage.REQUESTED && !smsConsidered) {
+        } else if (stage == FallEventStage.REQUESTED && (smsStage == SmsStage.NOT_SENT || !smsConsidered)) {
             smsConsidered = true
             smsStage = SmsStage.BLOCKED
             smsMessage = "恢复的求助尚未确认提交结果，需人工核查"
@@ -180,7 +161,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         val record = SavedSosEvent(id, eventSource, eventTime, currentStage, eventBody,
             eventAutoSmsEnabled, eventContactName, eventContactPhone, smsConsidered,
             smsStage, smsAttempts, smsMessage, smsSnapshot != null, phoneAction,
-            eventContacts, callStage, callIndex)
+            eventContacts)
         pendingWrites++
         check(writes.trySend(Write(record, afterSave)).isSuccess)
     }
@@ -188,31 +169,17 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
     internal val canStart: Boolean
         get() = ready && connection == Connection.SYNCED &&
             (eventId == null || stage == FallEventStage.CANCELLED || phoneAction != null ||
-                smsAttempts > 0 || smsStage == SmsStage.BLOCKED || callStage == SosCallStage.ANSWERED ||
-                callStage == SosCallStage.ENDED_AFTER_ANSWER) &&
-            !awaitingResync && smsStage != SmsStage.SENDING && callStage != SosCallStage.DIALING
+                smsAttempts > 0 || smsStage == SmsStage.BLOCKED) &&
+            !awaitingResync && smsStage != SmsStage.SENDING
     internal val canConfirm: Boolean
         get() = ready && connection == Connection.SYNCED && !awaitingResync &&
-            stage == FallEventStage.REQUESTED && phoneAction == null && callStage != SosCallStage.DIALING
+            stage == FallEventStage.REQUESTED && phoneAction == null
     internal val canRetrySms: Boolean
         get() = ready && stage == FallEventStage.REQUESTED && !awaitingResync &&
             smsStage == SmsStage.FAILED && eventAutoSmsEnabled && smsSnapshot != null
-    internal val shareBody: String
+    internal val smsBody: String
         get() = smsSnapshot?.body ?: "$eventBody\n${eventLocation ?: "手机定位：未获取"}"
-    internal val automaticEscalationForEvent: Boolean get() = eventAutoSmsEnabled
-    internal val canSimulateCallResult: Boolean
-        get() = ready && stage == FallEventStage.REQUESTED && callStage == SosCallStage.DIALING
-
-    private fun loadContacts(): List<SosContact> {
-        val stored = preferences.getString("ordered-contacts", null)
-        val contacts = if (stored != null) {
-            runCatching { JSONArray(stored).decodeContacts() }.getOrDefault(emptyList())
-        } else {
-            val legacy = SosContact(preferences.getString("name", "").orEmpty(), preferences.getString("phone", "").orEmpty())
-            listOf(legacy).filter { contactError(it.name, it.phone) == null }
-        }
-        return if (BuildConfig.D3_FAULT_INJECTION) contacts else contacts.withoutDemoContacts()
-    }
+    internal val automaticSmsForEvent: Boolean get() = eventAutoSmsEnabled
 
     internal fun editContact(index: Int, value: SosContact) {
         draftContacts = draftContacts.toMutableList().apply { this[index] = value }
@@ -226,15 +193,9 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         draftContacts = draftContacts.filterIndexed { i, _ -> i != index }
     }
 
-    internal fun moveContactUp(index: Int) {
-        if (index > 0) draftContacts = draftContacts.toMutableList().apply {
-            add(index - 1, removeAt(index))
-        }
-    }
-
-    internal fun saveContact(demonstration: Boolean) {
+    internal fun saveContact(demonstration: Boolean, autoSms: Boolean = false) {
         val updated = draftContacts.map { SosContact(it.name.trim(), it.phone.trim()) }
-        if (demonstration && draftEnabled && updated.isEmpty()) {
+        if ((demonstration && draftEnabled || autoSms) && updated.isEmpty()) {
             settingsMessage = "请先添加至少一位紧急联系人"
             return
         }
@@ -249,11 +210,33 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
             settingsMessage = "紧急联系人号码不能重复"
             return
         }
+        if (!demonstration && autoSms && (!hasSosSmsPermission(getApplication()) || updated.withoutDemoContacts().size != updated.size)) {
+            settingsMessage = "请先允许发送短信并填写真实联系人"
+            return
+        }
+        val editor = preferences.edit().putString("ordered-contacts", updated.encodeContacts().toString())
+        if (demonstration) editor.putBoolean("auto-sms-simulation", draftEnabled)
+        else editor.putLong(LIVE_SOS_SMS_ACTIVATION, if (autoSms) System.currentTimeMillis() else 0L)
+        if (!editor.commit()) {
+            settingsMessage = "保存失败，请重试"
+            return
+        }
         contacts = updated
-        autoEscalationEnabled = demonstration && draftEnabled
-        preferences.edit().putString("ordered-contacts", updated.encodeContacts().toString())
-            .putBoolean("auto-escalation-simulation", autoEscalationEnabled).apply()
-        settingsMessage = if (demonstration) "设置已保存，仅应用于新的求助事件" else "联系人已保存在本机"
+        if (demonstration) autoEscalationEnabled = draftEnabled
+        else liveAutoSmsEnabled = autoSms
+        settingsMessage = "设置已保存，仅应用于新的求助事件"
+    }
+
+    internal fun resetContactDraft() {
+        draftContacts = contacts.ifEmpty { listOf(SosContact()) }
+        settingsMessage = ""
+    }
+
+    internal fun disableLiveSms() {
+        if (preferences.edit().putLong(LIVE_SOS_SMS_ACTIVATION, 0L).commit()) {
+            liveAutoSmsEnabled = false
+            settingsMessage = "自动发送已关闭"
+        } else settingsMessage = "关闭设置保存失败，请重试"
     }
 
     internal fun fillDemoContact() {
@@ -279,10 +262,6 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         smsMessage = "尚未发起短信"
         smsSnapshot = null
         smsAttempts = 0
-        callStage = SosCallStage.NONE
-        callIndex = -1
-        callSeconds = 0
-        shareMessage = ""
         eventAutoSmsEnabled = autoEscalationEnabled
         eventContacts = contacts
         eventContactName = eventContacts.firstOrNull()?.name.orEmpty()
@@ -372,11 +351,8 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         if (!cancelled) {
             startEscalation(id, notify = previous == FallEventStage.COUNTDOWN)
         } else {
-            callJob?.cancel()
             stopLocating()
             eventLocation = null
-            callSeconds = 0
-            if (callStage == SosCallStage.DIALING) callStage = SosCallStage.CANCELLED
             persist()
         }
     }
@@ -384,87 +360,32 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
     private fun startEscalation(id: Long, notify: Boolean) {
         if (smsConsidered) { persist(); return }
         smsConsidered = true
-        if (hasSosLocationPermission(getApplication())) {
-            locating = true
-            locationJob = scope.launch {
-                eventLocation = readSosLocation(getApplication())
-                locating = false
-            }
+        val automatic = eventAutoSmsEnabled && eventContacts.isNotEmpty() &&
+            eventContacts.all { contactError(it.name, it.phone) == null }
+        smsStage = if (automatic) SmsStage.NOT_SENT else SmsStage.BLOCKED
+        smsMessage = when {
+            automatic -> "正在准备模拟求助短信"
+            !eventAutoSmsEnabled -> "事件发生时未启用自动群发短信（模拟）"
+            else -> "事件发生时未配置有效联系人"
         }
-        if (!eventAutoSmsEnabled || eventContacts.isEmpty() ||
-            eventContacts.any { contactError(it.name, it.phone) != null }) {
-            smsStage = SmsStage.BLOCKED
-            smsMessage = if (!eventAutoSmsEnabled) "事件发生时未启用自动拨号与短信（模拟）" else "事件发生时未配置有效联系人"
-            persist { if (notify) SosNotification.show(getApplication(), id) }
-            return
-        }
-        callStage = SosCallStage.DIALING
-        callIndex = 0
-        callSeconds = 30
-        smsMessage = "等待第一位联系人接听"
+        locating = hasSosLocationPermission(getApplication())
         persist {
             if (notify) SosNotification.show(getApplication(), id)
-            startCallTimer(id, 0)
-        }
-    }
-
-    private fun startCallTimer(id: Long, index: Int) {
-        if (eventId != id || callIndex != index || callStage != SosCallStage.DIALING) return
-        callDeadline = SystemClock.elapsedRealtime() + 30_000L
-        callJob = scope.launch {
-            while (true) {
-                val remaining = (callDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
-                callSeconds = ((remaining + 999) / 1000).toInt()
-                if (remaining == 0L) {
-                    finishCall(id, index, SosDialOutcome.TIMED_OUT)
-                    break
+            if (eventId == id && stage == FallEventStage.REQUESTED) {
+                locationJob = scope.launch {
+                    eventLocation = withTimeoutOrNull(2_500L) { readSosLocation(getApplication()) }
+                    locating = false
+                    if (automatic && eventId == id && stage == FallEventStage.REQUESTED && !awaitingResync) {
+                        eventBody = smsBody
+                        smsSnapshot = SosMessage(eventContactName, eventContactPhone, eventBody)
+                        submitSms()
+                    } else if (automatic && eventId == id && stage == FallEventStage.REQUESTED) {
+                        smsStage = SmsStage.BLOCKED
+                        smsMessage = "手表状态待同步，未提交短信"
+                        persist()
+                    }
                 }
-                delay(200)
             }
-        }
-    }
-
-    internal fun simulateCallResult(id: Long, index: Int, outcome: SosDialOutcome) {
-        if (!canSimulateCallResult) return
-        val result = if (SystemClock.elapsedRealtime() < callDeadline) outcome else SosDialOutcome.TIMED_OUT
-        finishCall(id, index, result)
-    }
-
-    internal fun simulateHangupAfterAnswer(id: Long) {
-        if (eventId != id || callStage != SosCallStage.ANSWERED || storageError != null) return
-        callStage = SosCallStage.ENDED_AFTER_ANSWER
-        persist()
-    }
-
-    private fun finishCall(id: Long, index: Int, result: SosDialOutcome) {
-        if (eventId != id || callIndex != index || callStage != SosCallStage.DIALING || storageError != null) return
-        callJob?.cancel()
-        callSeconds = 0
-        if (result == SosDialOutcome.ANSWERED) {
-            callStage = SosCallStage.ANSWERED
-            if (index == 0) smsMessage = "第一位已接听，未发起群发短信"
-            persist()
-            return
-        }
-        if (result == SosDialOutcome.REJECTED) message = "第 ${index + 1} 位联系人接通前拒接（模拟）"
-        val nextIndex = index + 1
-        val hasNext = nextIndex < eventContacts.size
-        callStage = if (hasNext) SosCallStage.DIALING else SosCallStage.EXHAUSTED
-        if (hasNext) {
-            callIndex = nextIndex
-            callSeconds = 30
-        }
-        val continueCalling: () -> Unit = {
-            if (hasNext) startCallTimer(id, nextIndex)
-        }
-        if (index == 0) {
-            // 第一位拒接或超时就提交整组短信。下一位的拨号计时无需等待短信回执。
-            stopLocating()
-            eventBody = shareBody
-            smsSnapshot = SosMessage(eventContactName, eventContactPhone, eventBody)
-            submitSms(continueCalling)
-        } else {
-            persist(continueCalling)
         }
     }
 
@@ -475,7 +396,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
 
     internal val smsRecipients: List<SosContact> get() = if (smsSnapshot == null) emptyList() else eventContacts
 
-    private fun submitSms(onCommitted: () -> Unit = {}) {
+    private fun submitSms() {
         val id = eventId
         val result = smsDemoResult
         smsStage = SmsStage.SENDING
@@ -484,7 +405,6 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         smsMessage = "正在模拟向 $recipients 位联系人提交短信"
         // 已接收的求助由手机处理；后续 BLE 断线不撤销已提交的短信。
         persist {
-          onCommitted()
           scope.launch {
             if (result == SmsDemoResult.WAIT_FOR_RESTART) return@launch
             delay(900)
@@ -504,18 +424,11 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         if (canRetrySms) submitSms()
     }
 
-    internal fun shareResult(opened: Boolean) {
-        shareMessage = if (opened) "已打开微信分享入口，请手动选择联系人发送；送达未知"
-            else "微信未安装或无法接收分享，可复制求助内容后手动发送"
-    }
-
-    internal fun copied() { shareMessage = "求助内容已复制；请在微信中选择联系人并发送" }
-
-    internal fun confirmAndOpen(action: String) {
+    internal fun confirmAndOpenSms() {
         if (!canConfirm) return
-        phoneAction = action
+        phoneAction = "短信"
         operationCount++
-        message = "已模拟打开${action}页"
+        message = "已模拟打开短信页"
         persist()
     }
 

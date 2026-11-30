@@ -98,6 +98,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
     private data class Service(val uuid: String, val characteristics: List<String>)
     private data class Selection(val address: String, val savedName: String? = null)
 
+    private val liveSosSms = PhoneSosSms(activity.applicationContext)
     private val safetyLedger = D3SafetyLedger(activity.applicationContext)
     private val featureStore = ViewModelProvider(activity)[D3FeatureStore::class.java]
     private val handler = Handler(Looper.getMainLooper())
@@ -762,7 +763,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                         if (pending) unconfirmedTime.add(address) else unconfirmedTime.remove(address)
                     }, diagnostics = d3Diagnostics, featureStore = featureStore,
                     safetyForeground = { activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
-                    rememberSafety = safetyLedger::remember)
+                    liveSms = liveSosSms, rememberSafety = safetyLedger::remember)
                 d3Watch = watch
                 channel.onReady = watch::transportReady
                 channel.onReceived = client::receive

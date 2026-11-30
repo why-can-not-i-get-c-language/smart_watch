@@ -2,9 +2,6 @@ package com.team.smartwatch
 
 import android.Manifest
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -19,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -71,8 +67,8 @@ internal fun FallSosScreen(
         Text("跌倒 SOS", style = MaterialTheme.typography.headlineMedium)
         Text("模拟手表事件 · 演示倒计时 10 秒", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("紧急联系人：${model.contacts.size} 位")
-        Text("自动拨号与短信（模拟）：${if (model.autoEscalationEnabled) "已启用" else "未启用"}")
-        OutlinedButton(onClick = { editingContact = true }) { Text("紧急联系人设置") }
+        Text("自动群发短信（模拟）：${if (model.autoEscalationEnabled) "已启用" else "未启用"}")
+        OutlinedButton(onClick = { model.resetContactDraft(); editingContact = true }) { Text("紧急联系人设置") }
         OutlinedButton(onClick = { showHistory = true }) { Text("查看求助记录") }
         Text(if (notificationEnabled) "SOS 系统通知已允许" else "SOS 系统通知未开启")
         OutlinedButton(onClick = {
@@ -120,29 +116,6 @@ internal fun FallSosScreen(
                 Text("手动页面操作次数：${model.operationCount}")
             }
         }
-        if (model.callStage != SosCallStage.NONE) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("按优先级拨号 · 模拟", style = MaterialTheme.typography.titleMedium)
-                    val id = model.eventId
-                    val index = model.callIndex
-                    val person = model.eventContacts.getOrNull(index)
-                    if (person != null) Text("第 ${index + 1} 位 / 共 ${model.eventContacts.size} 位：${person.name}")
-                    Text(model.callStage.label)
-                    if (id != null && model.callStage == SosCallStage.DIALING) {
-                        Text("剩余 ${model.callSeconds} 秒")
-                        OutlinedButton(enabled = model.canSimulateCallResult,
-                            onClick = { model.simulateCallResult(id, index, SosDialOutcome.ANSWERED) }) { Text("模拟对方接听") }
-                        OutlinedButton(enabled = model.canSimulateCallResult,
-                            onClick = { model.simulateCallResult(id, index, SosDialOutcome.REJECTED) }) { Text("模拟接通前拒接") }
-                        OutlinedButton(enabled = model.canSimulateCallResult && !model.locating,
-                            onClick = { model.simulateCallResult(id, index, SosDialOutcome.TIMED_OUT) }) { Text("跳到 30 秒未接（模拟）") }
-                    } else if (id != null && model.callStage == SosCallStage.ANSWERED) {
-                        OutlinedButton(onClick = { model.simulateHangupAfterAnswer(id) }) { Text("模拟接通后挂断") }
-                    }
-                }
-            }
-        }
         if (model.stage == FallEventStage.REQUESTED || model.smsAttempts > 0) {
             Card(
                 Modifier.fillMaxWidth(),
@@ -166,15 +139,12 @@ internal fun FallSosScreen(
             }
         }
         if (model.stage == FallEventStage.REQUESTED && !model.awaitingResync) {
-            if (!model.automaticEscalationForEvent) {
-                Button(onClick = { model.confirmAndOpen("拨号") }, enabled = model.canConfirm) {
-                    Text("确认并模拟打开拨号页")
-                }
-                OutlinedButton(onClick = { model.confirmAndOpen("短信") }, enabled = model.canConfirm) {
+            if (!model.automaticSmsForEvent) {
+                OutlinedButton(onClick = { model.confirmAndOpenSms() }, enabled = model.canConfirm) {
                     Text("确认并模拟打开短信页")
                 }
                 if (model.phoneAction == "短信" && !model.locating) {
-                    Text(model.shareBody, style = MaterialTheme.typography.bodySmall)
+                    Text(model.smsBody, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -198,22 +168,9 @@ internal fun FallSosScreen(
         OutlinedButton(onClick = model::nextSmsResult, enabled = model.smsStage != SmsStage.SENDING) {
             Text("切换短信演示结果")
         }
-        if (model.stage == FallEventStage.REQUESTED && !model.awaitingResync) {
-            Text("微信辅助：手动选择联系人发送", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(enabled = !model.locating, onClick = {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("求助内容", model.shareBody))
-                model.copied()
-            }) { Text("复制求助内容") }
-            OutlinedButton(enabled = !model.locating,
-                onClick = { model.shareResult(openWeChatShare(context, model.shareBody)) }) {
-                Text("打开微信分享")
-            }
-            if (model.shareMessage.isNotEmpty()) Text(model.shareMessage)
-        }
         if (connection != Connection.SYNCED) Text("请先完成模拟设备连接与状态同步。")
         Text(
-            "当前拨号和短信均为模拟。真实跌倒识别、振动和取消由手表完成，正式跌倒倒计时待确认。",
+            "本页短信为模拟。真表的跌倒识别、振动和取消由手表完成。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -221,7 +178,7 @@ internal fun FallSosScreen(
 }
 
 @Composable
-private fun SosLocationPermission() {
+internal fun SosLocationPermission(demonstration: Boolean = true) {
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(hasSosLocationPermission(context)) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -231,7 +188,7 @@ private fun SosLocationPermission() {
         allowed = hasSosLocationPermission(context)
     }
     Text(if (allowed) "SOS 手机定位权限：已允许" else "SOS 手机定位权限：未允许")
-    Text("模拟求助确认后，向手机定位服务请求一次位置。带定位的群发预览会留在本机求助记录。")
+    Text(if (demonstration) "模拟群发预览会显示本次获取的手机位置。" else "手表确认求助后，短信会附上本次取得的手机位置。")
     OutlinedButton(enabled = !allowed, onClick = { request.launch(sosLocationPermissions()) }) {
         Text("允许 SOS 附带手机位置")
     }

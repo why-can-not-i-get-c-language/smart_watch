@@ -127,7 +127,21 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
         return result
     }
     suspend fun finish() = coroutineContext.job.children.toList().joinAll()
-    fun watch() = D3Watch(this, client(), { true }, false, {}, rememberSafety = { _, queue ->
+    val submitted = mutableListOf<Pair<Long, Long>>()
+    var beforeSmsRecheck: (() -> Unit)? = null
+    val fakeSms = object : LiveSosSms {
+        override fun activation() = 1L
+        override suspend fun body(): String {
+            beforeSmsRecheck?.invoke()
+            return "fake"
+        }
+        override fun submit(expectedActivation: Long, uid: String, epoch: Long, eventId: Long, body: String): String {
+            check(expectedActivation == 1L && uid.isNotBlank() && body == "fake")
+            submitted += epoch to eventId
+            return "fake SMS submitted"
+        }
+    }
+    fun watch() = D3Watch(this, client(), { true }, false, {}, liveSms = fakeSms, rememberSafety = { _, queue ->
         mergeD3SafetyQueue(eventStore, queue).also { eventStore = it }
     })
     var watch = watch()
@@ -148,7 +162,7 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     watch.pollSafety()
     finish()
     val counting = checkNotNull(watch.safetyQueue).events.single()
-    check(counting.phase == 1 && counting.acknowledged && ackCount == 1)
+    check(counting.phase == 1 && counting.acknowledged && ackCount == 1 && submitted.isEmpty())
     watch.confirmSafetyAction(epoch, counting) { error("A countdown cannot open system UI") }
     finish()
     watch.pollSafety()
@@ -158,7 +172,7 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
         initial.copy(id = 3, phase = 3, flags = 2), initial.copy(id = 4, phase = 3, flags = 2))
     watch.pollSafety()
     finish()
-    check(watch.safetyQueue?.events?.size == 4 && ackCount == 2)
+    check(watch.safetyQueue?.events?.size == 4 && ackCount == 2 && submitted == listOf(epoch to 1L))
     val active = checkNotNull(watch.safetyQueue).events.first()
     watch.confirmSafetyAction(epoch, active) { joined = true }
     finish()
@@ -168,14 +182,14 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     check(watch.safetyQueue?.events?.first()?.phase == 3 && cancelCount == 1)
     watch.pollSafety()
     finish()
-    check(ackCount == 3 && watch.safetyQueue?.events?.first()?.acknowledged == true)
+    check(ackCount == 3 && watch.safetyQueue?.events?.first()?.acknowledged == true && submitted.size == 1)
     watch.confirmSafetyAction(epoch, active) { error("A cancelled revision cannot launch an action") }
     finish()
     check(cancelCount == 1)
     // Same revision cannot lose a persisted acknowledgement on a delayed page.
     val replayed = mergeD3SafetyQueue(eventStore, D3SafetyQueue(epoch, eventList.map { it.copy(flags = it.flags and 13) }))
     check(replayed.events.first().acknowledged)
-    eventList = listOf(initial.copy(id = 5))
+    eventList = listOf(initial.copy(id = 5, phase = 1, flags = 4))
     watch.pollSafety()
     finish()
     watch.close()
@@ -187,6 +201,19 @@ internal suspend fun checkOfflineD3Live() = coroutineScope {
     watch.pollSafety()
     finish()
     check(watch.safetyQueue?.previousUnresolved == true && watch.safetyQueue?.events?.isEmpty() == true && ackCount == 4)
+    // A cancellation during location lookup is visible in the second on-wire query.
+    eventList = listOf(initial.copy(id = 6))
+    beforeSmsRecheck = { eventList = listOf(initial.copy(id = 6, phase = 3, revision = 3, flags = 2)) }
+    watch.pollSafety()
+    finish()
+    check(submitted.size == 1 && watch.safetyQueue?.events?.single()?.phase == 3)
+    beforeSmsRecheck = null
+    // Foreground resumption baselines old confirmed events even if they have no ACK yet.
+    watch.pauseSafetyPolling()
+    eventList = listOf(initial.copy(id = 7))
+    watch.pollSafety()
+    finish()
+    check(submitted.size == 1)
     watch.queryOtaAvailability()
     finish()
     check(watch.ota == D3OtaAvailability(0, 1, 0))
