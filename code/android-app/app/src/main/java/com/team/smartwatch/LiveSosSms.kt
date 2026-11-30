@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val LIVE_SOS_SMS_ACTIVATION = "live-sos-sms-activation"
 
@@ -19,8 +18,8 @@ internal fun hasSosSmsPermission(context: Context): Boolean =
     context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
 
 internal suspend fun liveSosSmsBody(context: Context): String {
-    val location = withTimeoutOrNull(2_500L) { readSosLocation(context) }
-    return "【手表 SOS】我的手表发出了求助，请尽快联系我。\n" + (location ?: "手机定位：未获取")
+    val preset = savedSosSmsPreset(sosPreferences(context))
+    return formatSosSms(preset, readSosLocation(context))
 }
 
 /** Existing confirmed events are a baseline when the foreground session or opt-in changes. */

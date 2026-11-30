@@ -12,6 +12,12 @@ import org.junit.Test
 
 class PhoneFeaturesTest {
     @Test
+    fun sosSmsUsesTheSavedBodyAndOnlyAppendsAvailablePhoneLocation() {
+        val link = "求助时手机定位：https://uri.amap.com/marker?position=120.00000,30.00000&coordinate=wgs84"
+        assertEquals("请来帮我。\n请回短信。\n$link", formatSosSms("  请来帮我。\n请回短信。  ", link))
+        assertEquals("${DEFAULT_SOS_SMS_PRESET}\n手机定位：未获取", formatSosSms("  ", null))
+    }
+    @Test
     fun liveContactsKeepUserEntriesAndSkipPreviousDemoNumbers() {
         val first = SosContact("联系人一", "+12025550100")
         val second = SosContact("联系人二", "+12025550101")

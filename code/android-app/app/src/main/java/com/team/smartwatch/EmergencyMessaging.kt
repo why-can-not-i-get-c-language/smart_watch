@@ -6,6 +6,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val SOS_CONTACT_LIMIT = 5
+internal const val SOS_SMS_PRESET_LIMIT = 140
+internal const val DEFAULT_SOS_SMS_PRESET = "【手表 SOS】我的手表发出了求助，请尽快联系我。"
+internal const val SOS_SMS_PRESET_KEY = "sms-preset"
+
+internal fun savedSosSmsPreset(preferences: SharedPreferences): String =
+    preferences.getString(SOS_SMS_PRESET_KEY, null)?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_SOS_SMS_PRESET
+
+internal fun formatSosSms(preset: String, location: String?): String =
+    "${preset.trim().ifEmpty { DEFAULT_SOS_SMS_PRESET }}\n${location ?: "手机定位：未获取"}"
 
 internal data class SosContact(val name: String = "", val phone: String = "") {
     val maskedPhone: String get() = phone.takeLast(4).padStart(phone.length, '*')

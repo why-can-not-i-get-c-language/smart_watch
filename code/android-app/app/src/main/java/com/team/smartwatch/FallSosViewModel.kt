@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class FallEventStage(val label: String) {
     COUNTDOWN("疑似跌倒 · 等待手表确认"),
@@ -66,6 +65,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
     internal var draftEnabled by mutableStateOf(autoEscalationEnabled)
     internal var liveAutoSmsEnabled by mutableStateOf(liveSosSmsActivation(preferences) != 0L)
         private set
+    internal var draftSmsPreset by mutableStateOf(savedSosSmsPreset(preferences))
     internal var settingsMessage by mutableStateOf("")
         private set
     internal var smsStage by mutableStateOf(SmsStage.NOT_SENT)
@@ -178,7 +178,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         get() = ready && stage == FallEventStage.REQUESTED && !awaitingResync &&
             smsStage == SmsStage.FAILED && eventAutoSmsEnabled && smsSnapshot != null
     internal val smsBody: String
-        get() = smsSnapshot?.body ?: "$eventBody\n${eventLocation ?: "手机定位：未获取"}"
+        get() = smsSnapshot?.body ?: formatSosSms(eventBody, eventLocation)
     internal val automaticSmsForEvent: Boolean get() = eventAutoSmsEnabled
 
     internal fun editContact(index: Int, value: SosContact) {
@@ -195,6 +195,11 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun saveContact(demonstration: Boolean, autoSms: Boolean = false) {
         val updated = draftContacts.map { SosContact(it.name.trim(), it.phone.trim()) }
+        val preset = draftSmsPreset.trim().ifEmpty { DEFAULT_SOS_SMS_PRESET }
+        if (preset.length > SOS_SMS_PRESET_LIMIT) {
+            settingsMessage = "SOS 短信正文最多 $SOS_SMS_PRESET_LIMIT 字"
+            return
+        }
         if ((demonstration && draftEnabled || autoSms) && updated.isEmpty()) {
             settingsMessage = "请先添加至少一位紧急联系人"
             return
@@ -215,6 +220,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val editor = preferences.edit().putString("ordered-contacts", updated.encodeContacts().toString())
+            .putString(SOS_SMS_PRESET_KEY, preset)
         if (demonstration) editor.putBoolean("auto-sms-simulation", draftEnabled)
         else editor.putLong(LIVE_SOS_SMS_ACTIVATION, if (autoSms) System.currentTimeMillis() else 0L)
         if (!editor.commit()) {
@@ -222,6 +228,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         contacts = updated
+        draftSmsPreset = preset
         if (demonstration) autoEscalationEnabled = draftEnabled
         else liveAutoSmsEnabled = autoSms
         settingsMessage = "设置已保存，仅应用于新的求助事件"
@@ -229,6 +236,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun resetContactDraft() {
         draftContacts = contacts.ifEmpty { listOf(SosContact()) }
+        draftSmsPreset = savedSosSmsPreset(preferences)
         settingsMessage = ""
     }
 
@@ -271,7 +279,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
             timeZone = TimeZone.getTimeZone("Asia/Shanghai")
         }.format(Date())
         eventTime = time
-        eventBody = "【模拟求助】智能手表佩戴者发起求助。来源：$source。事件 #$id；北京时间 $time。请联系佩戴者确认情况。"
+        eventBody = savedSosSmsPreset(preferences)
         return id
     }
 
@@ -373,7 +381,7 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
             if (notify) SosNotification.show(getApplication(), id)
             if (eventId == id && stage == FallEventStage.REQUESTED) {
                 locationJob = scope.launch {
-                    eventLocation = withTimeoutOrNull(2_500L) { readSosLocation(getApplication()) }
+                    eventLocation = readSosLocation(getApplication())
                     locating = false
                     if (automatic && eventId == id && stage == FallEventStage.REQUESTED && !awaitingResync) {
                         eventBody = smsBody

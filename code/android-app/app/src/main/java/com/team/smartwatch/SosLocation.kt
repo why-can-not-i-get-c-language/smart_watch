@@ -49,66 +49,65 @@ private fun Location.isUsablePosition(maxAgeMillis: Long): Boolean {
     return ageMillis in 0..maxAgeMillis && latitude in -90.0..90.0 && longitude in -180.0..180.0
 }
 
-// City weather can use other enabled providers while waiting for GPS indoors.
-@SuppressLint("MissingPermission")
-internal suspend fun readWeatherPhoneLocation(context: Context): Location? {
-    if (!hasSosLocationPermission(context)) return null
-    val manager = context.getSystemService(LocationManager::class.java) ?: return null
-    if (!LocationManagerCompat.isLocationEnabled(manager)) return null
-    val providers = buildList {
+private const val RECENT_POSITION_MS = 15_000L
+
+private fun enabledPhoneLocationProviders(context: Context, manager: LocationManager): List<String> =
+    buildList {
         add("fused")
         add(LocationManager.NETWORK_PROVIDER)
         if (hasPreciseLocationPermission(context)) add(LocationManager.GPS_PROVIDER)
     }.filter { it in manager.allProviders && manager.isProviderEnabled(it) }
 
-    val live = withTimeoutOrNull(10_000L) {
-        channelFlow {
-            providers.forEach { provider ->
-                launch {
-                    val point = try {
-                        requestPosition(manager, provider)
-                    } catch (_: SecurityException) {
-                        null
-                    } catch (_: IllegalArgumentException) {
-                        null
-                    }
-                    if (point?.isUsablePosition(15_000L) == true) send(point)
-                }
+private suspend fun firstUsablePosition(
+    manager: LocationManager, providers: List<String>, timeoutMs: Long,
+): Location? = withTimeoutOrNull(timeoutMs) {
+    channelFlow {
+        for (provider in providers) launch {
+            val point = try {
+                requestPosition(manager, provider)
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
             }
-        }.firstOrNull()
-    }
-    if (!hasSosLocationPermission(context) || !LocationManagerCompat.isLocationEnabled(manager)) return null
-    return live ?: providers.mapNotNull { provider ->
-        try {
-            manager.getLastKnownLocation(provider)?.takeIf { it.isUsablePosition(120_000L) }
-        } catch (_: SecurityException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
+            if (point?.isUsablePosition(RECENT_POSITION_MS) == true) send(point)
         }
-    }.maxByOrNull { it.elapsedRealtimeNanos }
+    }.firstOrNull()
 }
 
-// At most one short request per SOS. Avoid using a stale cached position.
-internal suspend fun readRecentPhoneLocation(context: Context): Location? {
-    if (!hasSosLocationPermission(context)) return null
-    val manager = context.getSystemService(LocationManager::class.java) ?: return null
-    val candidates = buildList {
-        if (hasPreciseLocationPermission(context)) add(LocationManager.GPS_PROVIDER)
-        add("fused")
-        add(LocationManager.NETWORK_PROVIDER)
-    }
-    val location = try {
-        val provider = candidates.firstOrNull { it in manager.allProviders && manager.isProviderEnabled(it) }
-            ?: return null
-        withTimeoutOrNull(6_000L) { requestPosition(manager, provider) }
+@SuppressLint("MissingPermission")
+private fun latestUsablePosition(
+    manager: LocationManager, providers: List<String>, maxAgeMs: Long,
+): Location? = providers.mapNotNull { provider ->
+    try {
+        manager.getLastKnownLocation(provider)?.takeIf { it.isUsablePosition(maxAgeMs) }
     } catch (_: SecurityException) {
         null
     } catch (_: IllegalArgumentException) {
         null
-    } ?: return null
-    if (!location.isUsablePosition(15_000L) || !hasSosLocationPermission(context)) return null
-    return location
+    }
+}.maxByOrNull { it.elapsedRealtimeNanos }
+
+// City weather can wait longer and fall back to a less recent point.
+internal suspend fun readWeatherPhoneLocation(context: Context): Location? {
+    if (!hasSosLocationPermission(context)) return null
+    val manager = context.getSystemService(LocationManager::class.java) ?: return null
+    if (!LocationManagerCompat.isLocationEnabled(manager)) return null
+    val providers = enabledPhoneLocationProviders(context, manager)
+    val live = firstUsablePosition(manager, providers, 10_000L)
+    if (!hasSosLocationPermission(context) || !LocationManagerCompat.isLocationEnabled(manager)) return null
+    return live ?: latestUsablePosition(manager, providers, 120_000L)
+}
+
+private suspend fun readRecentPhoneLocation(context: Context): Location? {
+    if (!hasSosLocationPermission(context)) return null
+    val manager = context.getSystemService(LocationManager::class.java) ?: return null
+    if (!LocationManagerCompat.isLocationEnabled(manager)) return null
+    val providers = enabledPhoneLocationProviders(context, manager)
+    val point = latestUsablePosition(manager, providers, RECENT_POSITION_MS)
+        ?: firstUsablePosition(manager, providers, 2_500L)
+    if (!hasSosLocationPermission(context) || !LocationManagerCompat.isLocationEnabled(manager)) return null
+    return point?.takeIf { it.isUsablePosition(RECENT_POSITION_MS) }
 }
 
 internal suspend fun readSosLocation(context: Context): String? {

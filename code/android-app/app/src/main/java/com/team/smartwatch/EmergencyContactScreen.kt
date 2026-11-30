@@ -75,6 +75,16 @@ internal fun EmergencyContactScreen(
         OutlinedButton(onClick = model::addContact, enabled = model.draftContacts.size < SOS_CONTACT_LIMIT) {
             Text("添加联系人")
         }
+        OutlinedTextField(
+            value = model.draftSmsPreset,
+            onValueChange = { model.draftSmsPreset = it },
+            label = { Text("SOS 短信正文") },
+            supportingText = { Text("最多 $SOS_SMS_PRESET_LIMIT 字，留空用默认正文。手机位置会另附一行。") },
+            isError = model.draftSmsPreset.trim().length > SOS_SMS_PRESET_LIMIT,
+            minLines = 2,
+            maxLines = 4,
+            modifier = Modifier.fillMaxWidth(),
+        )
         if (demonstration) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Switch(checked = model.draftEnabled, onCheckedChange = { model.draftEnabled = it })
@@ -89,11 +99,11 @@ internal fun EmergencyContactScreen(
                 })
                 Text("允许自动群发 SOS 短信")
             }
-            Text("保存并授权后，手机 App 在前台收到新的已确认 SOS 时，使用默认短信 SIM 卡通知所有已保存联系人。")
+            Text("保存并授权后，App 在前台收到手表确认的 SOS 时，会自动向所有已保存联系人发短信。")
             Text(if (model.liveAutoSmsEnabled) "自动短信设置已开启" else "自动短信设置未开启")
             SosLocationPermission(demonstration = false)
         }
-        Button(onClick = {
+        Button(enabled = model.draftSmsPreset.trim().length <= SOS_SMS_PRESET_LIMIT, onClick = {
             permissionMessage = null
             if (!demonstration && enableOnSave && !hasSosSmsPermission(context)) {
                 requestSms.launch(Manifest.permission.SEND_SMS)
