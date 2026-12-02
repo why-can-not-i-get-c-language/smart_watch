@@ -65,7 +65,8 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
     internal var draftEnabled by mutableStateOf(autoEscalationEnabled)
     internal var liveAutoSmsEnabled by mutableStateOf(liveSosSmsActivation(preferences) != 0L)
         private set
-    internal var draftSmsPreset by mutableStateOf(savedSosSmsPreset(preferences))
+    private var savedContactPreset by mutableStateOf(savedSosSmsPreset(preferences))
+    internal var draftSmsPreset by mutableStateOf(savedContactPreset)
     internal var settingsMessage by mutableStateOf("")
         private set
     internal var smsStage by mutableStateOf(SmsStage.NOT_SENT)
@@ -193,9 +194,16 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
         draftContacts = draftContacts.filterIndexed { i, _ -> i != index }
     }
 
+    private fun resolvedDraftPreset() = draftSmsPreset.trim().ifEmpty { DEFAULT_SOS_SMS_PRESET }
+
+    internal fun hasContactChanges(demonstration: Boolean, autoSms: Boolean): Boolean =
+        draftContacts.normalizedSosContacts() != contacts.normalizedSosContacts() || resolvedDraftPreset() != savedContactPreset ||
+            if (demonstration) draftEnabled != autoEscalationEnabled else autoSms != liveAutoSmsEnabled
+
     internal fun saveContact(demonstration: Boolean, autoSms: Boolean = false) {
-        val updated = draftContacts.map { SosContact(it.name.trim(), it.phone.trim()) }
-        val preset = draftSmsPreset.trim().ifEmpty { DEFAULT_SOS_SMS_PRESET }
+        if (!hasContactChanges(demonstration, autoSms)) return
+        val updated = draftContacts.normalizedSosContacts()
+        val preset = resolvedDraftPreset()
         if (preset.length > SOS_SMS_PRESET_LIMIT) {
             settingsMessage = "SOS 短信正文最多 $SOS_SMS_PRESET_LIMIT 字"
             return
@@ -228,6 +236,8 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         contacts = updated
+        draftContacts = updated.ifEmpty { listOf(SosContact()) }
+        savedContactPreset = preset
         draftSmsPreset = preset
         if (demonstration) autoEscalationEnabled = draftEnabled
         else liveAutoSmsEnabled = autoSms
@@ -236,7 +246,8 @@ class FallSosViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun resetContactDraft() {
         draftContacts = contacts.ifEmpty { listOf(SosContact()) }
-        draftSmsPreset = savedSosSmsPreset(preferences)
+        draftSmsPreset = savedContactPreset
+        draftEnabled = autoEscalationEnabled
         settingsMessage = ""
     }
 

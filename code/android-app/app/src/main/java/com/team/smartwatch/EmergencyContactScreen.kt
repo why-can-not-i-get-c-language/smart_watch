@@ -40,12 +40,18 @@ internal fun EmergencyContactScreen(
     val context = LocalContext.current
     var enableOnSave by rememberSaveable { mutableStateOf(model.liveAutoSmsEnabled) }
     var permissionMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var smsAllowed by rememberSaveable { mutableStateOf(hasSosSmsPermission(context)) }
+    val draftChanged = model.hasContactChanges(demonstration, autoSms = !demonstration && enableOnSave)
     val requestSms = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) model.saveContact(demonstration = false, autoSms = true)
-        else {
-            enableOnSave = false
-            model.saveContact(demonstration = false)
-            permissionMessage = "手机未允许自动发送短信。可在手表 SOS 页面手动发送。"
+        smsAllowed = allowed
+        if (allowed) {
+            model.saveContact(demonstration = false, autoSms = true)
+        } else {
+            if (!model.liveAutoSmsEnabled) {
+                enableOnSave = false
+                model.saveContact(demonstration = false)
+            }
+            permissionMessage = "短信权限未允许。可在系统设置里授权，或在手表 SOS 页面手动发送。"
         }
     }
     BackHandler(onBack = onBack)
@@ -55,6 +61,11 @@ internal fun EmergencyContactScreen(
     ) {
         OutlinedButton(onClick = onBack) { Text(if (demonstration) "返回 SOS" else "返回首页") }
         Text("紧急联系人", style = MaterialTheme.typography.headlineMedium)
+        Text(when {
+            draftChanged -> "有未保存的更改"
+            model.contacts.isNotEmpty() -> "已保存，可直接返回"
+            else -> "还没有保存紧急联系人"
+        })
         Text("最多 ${SOS_CONTACT_LIMIT} 位，联系人保存在本机。")
         model.draftContacts.forEachIndexed { index, contact ->
             Text("第 ${index + 1} 位", style = MaterialTheme.typography.titleMedium)
@@ -101,9 +112,15 @@ internal fun EmergencyContactScreen(
             }
             Text("保存并授权后，手机先接收已确认的 SOS。打开「手表 SOS」页面时，自动向所有已保存联系人发送预设短信和位置。")
             Text(if (model.liveAutoSmsEnabled) "自动短信设置已开启" else "自动短信设置未开启")
+            if (model.liveAutoSmsEnabled && !smsAllowed && !draftChanged) {
+                OutlinedButton(onClick = {
+                    permissionMessage = null
+                    requestSms.launch(Manifest.permission.SEND_SMS)
+                }) { Text("授权发送短信") }
+            }
             SosLocationPermission(demonstration = false)
         }
-        Button(enabled = model.draftSmsPreset.trim().length <= SOS_SMS_PRESET_LIMIT, onClick = {
+        Button(enabled = draftChanged && model.draftSmsPreset.trim().length <= SOS_SMS_PRESET_LIMIT, onClick = {
             permissionMessage = null
             if (!demonstration && enableOnSave && !hasSosSmsPermission(context)) {
                 requestSms.launch(Manifest.permission.SEND_SMS)

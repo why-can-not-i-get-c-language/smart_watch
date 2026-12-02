@@ -100,6 +100,15 @@ class PhoneFeaturesTest {
         assertEquals("${DEFAULT_SOS_SMS_PRESET}\n手机定位：未获取", formatSosSms("  ", null))
     }
     @Test
+    fun reopeningBlankContactEditorDoesNotCreateAChange() {
+        assertEquals(emptyList<SosContact>(), listOf(SosContact(" ", "")).normalizedSosContacts())
+        val saved = SosContact("联系人", "12025550100")
+        assertEquals(listOf(saved), listOf(SosContact(" 联系人 ", "12025550100 "), SosContact()).normalizedSosContacts())
+        assertEquals(listOf(SosContact("", "12025550100")),
+            listOf(SosContact("", "12025550100")).normalizedSosContacts())
+    }
+
+    @Test
     fun liveContactsKeepUserEntriesAndSkipPreviousDemoNumbers() {
         val first = SosContact("联系人一", "+12025550100")
         val second = SosContact("联系人二", "+12025550101")

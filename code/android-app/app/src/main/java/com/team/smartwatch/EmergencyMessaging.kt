@@ -20,6 +20,10 @@ internal data class SosContact(val name: String = "", val phone: String = "") {
     val maskedPhone: String get() = phone.takeLast(4).padStart(phone.length, '*')
 }
 
+internal fun List<SosContact>.normalizedSosContacts(): List<SosContact> =
+    map { SosContact(it.name.trim(), it.phone.trim()) }
+        .filter { it.name.isNotEmpty() || it.phone.isNotEmpty() }
+
 internal val builtInDemoContacts = listOf(
     SosContact("演示联系人甲", "00000000001"),
     SosContact("演示联系人乙", "00000000002"),
