@@ -10,6 +10,9 @@ import androidx.lifecycle.ViewModel
 // The activity retains the cursor and uncertain saves when a new BLE connection is created.
 internal class D3FeatureStore : ViewModel() {
     var history by mutableStateOf<D3HistoryRead?>(null)
+    var otaFile by mutableStateOf<D3OtaSelection?>(null)
+    var otaInstall by mutableStateOf<D3OtaInstall?>(null)
+    var otaCheckpoint by mutableStateOf<D3OtaCheckpoint?>(null)
     val unconfirmedSettings = mutableStateMapOf<String, D3ReminderValues>()
 }
 
@@ -30,5 +33,22 @@ internal class D3HistoryRead(val device: D3Identity, val filter: D3HistoryFilter
         position = page.position
         complete = position.next == 0L
         message = if (complete) "历史读取完成" else "已读取 ${records.size} 条"
+    }
+}
+
+
+internal data class D3OtaSelection(val uid: String, val image: D3OtaImage, val name: String)
+internal data class D3OtaInstall(
+    val uid: String, val header: D3OtaHeader, val connection: Any, val reconnectUntil: Long,
+)
+internal data class D3OtaCheckpoint(
+    val uid: String, val epoch: Long?, val uptime: Long, val elapsed: Long, val connection: Any,
+) {
+    fun sameBoot(snapshot: D3Snapshot, currentEpoch: Long?, currentConnection: Any): Boolean {
+        if (epoch != null && currentEpoch != null) return epoch == currentEpoch
+        if (connection !== currentConnection) return false
+        val deviceDelta = (snapshot.status.uptimeMs - uptime) and 0xffff_ffffL
+        val phoneDelta = snapshot.receivedElapsedMs - elapsed
+        return phoneDelta >= 0L && kotlin.math.abs(deviceDelta - phoneDelta) <= 1_500L
     }
 }

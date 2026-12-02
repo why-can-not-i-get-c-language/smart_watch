@@ -148,7 +148,7 @@ internal fun LiveWatchStatusCard(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onHealth) { Text("健康详情") }
                 val needsAttention = linking && watch?.safetyCurrent == true &&
-                    watch.safetyQueue?.events?.any { it.phase == 2 } == true
+                    watch.hasSafetyAttention
                 OutlinedButton(onClick = onSafety) { Text(if (needsAttention) "手表 SOS · 待处理" else "手表 SOS") }
             }
             LiveSnapshotExport(snapshot)

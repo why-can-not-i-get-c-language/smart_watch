@@ -1,6 +1,7 @@
 package com.team.smartwatch
 
 import java.io.StringWriter
+import java.util.zip.CRC32
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
@@ -11,6 +12,87 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class PhoneFeaturesTest {
+    @Test
+    fun multipartSmsReceiptsDistinguishSentFailedAndMissingCallbacks() {
+        assertEquals("等待发送结果", sosSmsResultLabel("100", 10_000))
+        assertEquals("部分发送失败", sosSmsResultLabel("102", 10_000))
+        assertEquals("发送失败", sosSmsResultLabel("20", 10_000))
+        assertEquals("已发送 · 送达待确认", sosSmsResultLabel("111", 200_000))
+        assertEquals("发送结果未知", sosSmsResultLabel("110", 120_000))
+    }
+
+    @Test
+    fun healthHistoryHasExactlyTwentyFourLocalHourSlots() {
+        assertEquals(24, healthHours(1_795_795_200_000L).count())
+        assertEquals(healthHours(1_795_795_200_000L).last + 1, healthHours(1_795_798_800_000L).last)
+    }
+
+    private fun testOtaImage(): ByteArray {
+        val image = ByteArray(104).apply {
+            putLittleEndian(0, 0x20002000, 4)
+            putLittleEndian(4, OTA_TARGET + 9, 4)
+        }
+        val header = ByteArray(OTA_HEADER).apply {
+            "SWOTA001".toByteArray().copyInto(this)
+            putLittleEndian(8, 1, 2)
+            putLittleEndian(10, OTA_HEADER.toLong(), 2)
+            putLittleEndian(12, 1, 2)
+            putLittleEndian(16, OTA_TARGET, 4)
+            putLittleEndian(20, image.size.toLong(), 4)
+            putLittleEndian(24, CRC32().apply { update(image) }.value, 4)
+            putLittleEndian(28, 2026120202, 4)
+            "TEST-02".toByteArray().copyInto(this, 36)
+            this[32] = 7
+            val headBytes = copyOfRange(0, 60)
+            putLittleEndian(60, CRC32().apply { update(headBytes) }.value, 4)
+        }
+        return header + image
+    }
+
+    @Test
+    fun otaReaderRejectsTruncatedOrCorruptedImages() {
+        val source = testOtaImage()
+        val decoded = readOtaFile(source.inputStream())
+        assertEquals(104, decoded.header.size)
+        assertEquals("TEST-02", decoded.header.firmware)
+        assertThrows(IllegalArgumentException::class.java) { readOtaFile(source.dropLast(1).toByteArray().inputStream()) }
+        assertThrows(IllegalArgumentException::class.java) {
+            readOtaFile(source.copyOf().apply { this[OTA_HEADER + 10] = 1 }.inputStream())
+        }
+    }
+
+    @Test
+    fun otaTransferResumesFromConfirmedOffsetAndNeverInstalls() = runBlocking {
+        val file = readOtaFile(testOtaImage().inputStream())
+        val device = D3Identity("watch", "TEST-01", 1, 0, 0)
+        val asked = mutableListOf<D3Command>()
+        val remote = D3OtaAvailability(3, 0, OTA_RECEIVE or OTA_VERIFY or OTA_LINK_RESUME,
+            hardware = 1, target = OTA_TARGET, maxImage = OTA_MAX_IMAGE.toLong(), maxChunk = 96,
+            headerBytes = OTA_HEADER, confirmed = 96, manifest = file.header, activeBase = OTA_TARGET)
+        val handler: suspend (D3Command, ByteArray) -> D3OtaAvailability = { command, payload ->
+            asked += command
+            when (command) {
+                D3Command.OTA_QUERY -> remote
+                D3Command.OTA_CHUNK -> {
+                    assertEquals(96L, payload.u32(8))
+                    assertEquals(8L, payload.littleEndian(2, 2))
+                    remote.copy(confirmed = 104)
+                }
+                D3Command.OTA_FINISH -> {
+                    assertEquals(0, payload.u8(1))
+                    remote.copy(state = 5, confirmed = 104)
+                }
+                else -> error("Unexpected OTA command")
+            }
+        }
+        val transfer = D3OtaTransfer(handler)
+        assertEquals(5, transfer.transfer(file, device, sameBoot = true).state)
+        assertEquals(listOf(D3Command.OTA_QUERY, D3Command.OTA_CHUNK, D3Command.OTA_FINISH), asked)
+        asked.clear()
+        assertTrue(runCatching { transfer.transfer(file, device, sameBoot = false) }.isFailure)
+        assertEquals(listOf(D3Command.OTA_QUERY), asked)
+    }
+
     @Test
     fun sosSmsUsesTheSavedBodyAndOnlyAppendsAvailablePhoneLocation() {
         val link = "求助时手机定位：https://uri.amap.com/marker?position=120.00000,30.00000&coordinate=wgs84"

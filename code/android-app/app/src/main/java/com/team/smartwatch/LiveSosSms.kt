@@ -56,12 +56,15 @@ internal class LiveSosSmsGate {
 internal interface LiveSosSms {
     fun activation(): Long
     suspend fun body(): String
+    fun attempted(uid: String, epoch: Long, eventId: Long): Boolean = false
     fun submit(expectedActivation: Long, uid: String, epoch: Long, eventId: Long, body: String): String
 }
 
 internal class PhoneSosSms(private val context: Context) : LiveSosSms {
     private val preferences = sosPreferences(context)
-    private val attempts = context.getSharedPreferences("live-sos-sms-attempts", Context.MODE_PRIVATE)
+    private val receipts = SosSmsReceipts(context)
+
+    override fun attempted(uid: String, epoch: Long, eventId: Long) = receipts.attempted("$uid:$epoch:$eventId")
 
     override fun activation(): Long = if (BuildConfig.D3_FAULT_INJECTION) 0L else liveSosSmsActivation(preferences)
 
@@ -87,27 +90,22 @@ internal class PhoneSosSms(private val context: Context) : LiveSosSms {
         if (parts.isEmpty()) return "无法生成求助短信，请手动发送"
 
         val key = "$uid:$epoch:$eventId"
-        synchronized(attemptLock) {
-            if (attempts.contains(key)) return "本事件已有提交记录，请先核对短信状态"
-            if (!attempts.edit().putBoolean(key, true).commit()) return "求助提交记录保存失败，请手动发送"
-        }
+        if (receipts.attempted(key)) return "本事件已有提交记录，请先核对短信状态"
+        if (!receipts.begin(key, contacts, parts.size)) return "求助提交记录保存失败，请手动发送"
 
         var submitted = 0
-        for (contact in contacts) {
+        for ((index, contact) in contacts.withIndex()) {
             try {
                 val phone = contact.phone.trim()
-                if (parts.size == 1) manager.sendTextMessage(phone, null, body, null, null)
-                else manager.sendMultipartTextMessage(phone, null, parts, null, null)
+                val sent = ArrayList(parts.indices.map { part -> sosSmsResultIntent(context, key, index, part) })
+                if (parts.size == 1) manager.sendTextMessage(phone, null, body, sent.single(), null)
+                else manager.sendMultipartTextMessage(phone, null, parts, sent, null)
                 submitted++
             } catch (_: RuntimeException) {
-                // Calls that returned normally were queued locally. No automatic retry after a partial batch.
+                receipts.complete(key, index, -1, sent = false, detail = "系统拒绝提交")
             }
         }
         return if (submitted == 0) "系统未接受本批短信，请检查权限和 SIM 卡"
-            else "$submitted/${contacts.size} 位已提交给系统，发送及送达待确认"
-    }
-
-    private companion object {
-        val attemptLock = Any()
+            else "$submitted/${contacts.size} 位已提交给系统"
     }
 }

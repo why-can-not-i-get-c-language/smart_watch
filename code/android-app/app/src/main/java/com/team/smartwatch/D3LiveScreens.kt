@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +46,9 @@ internal fun D3HealthScreen(
     watch: D3Watch?, lifecycle: Lifecycle, onBack: () -> Unit, modifier: Modifier,
     onConnect: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val history = remember(context) { HealthTrendStore(context) }
+    var trend by rememberSaveable { mutableStateOf<HealthTrendMetric?>(null) }
     var resumedAt by remember(watch) { mutableStateOf<Long?>(null) }
     var tick by remember(watch) { mutableStateOf(0L) }
     LaunchedEffect(watch, lifecycle) {
@@ -66,11 +71,21 @@ internal fun D3HealthScreen(
             }
         }
     }
+    val selectedTrend = trend
+    if (selectedTrend != null) {
+        BackHandler { trend = null }
+        val device = watch?.identity?.uid ?: history.lastDevice()
+        val hours = remember(device, tick / 1_000L) { history.read(device, System.currentTimeMillis()) }
+        LiveHealthTrendScreen(selectedTrend, hours, { trend = null }, modifier)
+        return
+    }
     val current = watch?.health?.takeIf { resumedAt != null && it.requestedAt >= checkNotNull(resumedAt) }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedButton(onClick = onBack) { Text("返回") }
         Text("手表健康详情", style = MaterialTheme.typography.headlineMedium)
+        OutlinedButton(onClick = { trend = HealthTrendMetric.HEART_RATE }) { Text("心率 24 小时记录") }
+        OutlinedButton(onClick = { trend = HealthTrendMetric.OXYGEN }) { Text("估算血氧 24 小时记录") }
         if (current == null) {
             if (watch?.identity == null) {
                 Text("连接手表后查看心率和估算血氧")
@@ -152,6 +167,9 @@ internal fun D3SafetyScreen(
                     Text("取消此 SOS")
                 }
             }
+            watch?.identity?.uid?.let { uid ->
+                if (event.phase != 1) LiveSosSmsResults("$uid:${queue.epoch}:${event.id}")
+            }
             if (event.phase == 2) {
                 availableContacts.forEach { contact ->
                     Text("${contact.name} · ${contact.maskedPhone}")
@@ -200,6 +218,35 @@ internal fun D3SafetyScreen(
 }
 
 @Composable
+private fun LiveSosSmsResults(eventKey: String) {
+    val context = LocalContext.current
+    val preferences = remember(context) { sosSmsPreferences(context) }
+    val receipts = remember(context) { SosSmsReceipts(context) }
+    var refreshed by remember(eventKey) { mutableStateOf(System.currentTimeMillis()) }
+    var revision by remember(eventKey) { mutableStateOf(0) }
+    DisposableEffect(preferences, eventKey) {
+        val change = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "result:$eventKey") revision++
+        }
+        preferences.registerOnSharedPreferenceChangeListener(change)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(change) }
+    }
+    val results = remember(eventKey, revision, refreshed) { receipts.results(eventKey, refreshed) }
+    val waiting = results.any { it.status == "等待发送结果" }
+    LaunchedEffect(waiting, eventKey) {
+        if (waiting) while (true) {
+            delay(5_000L)
+            refreshed = System.currentTimeMillis()
+        }
+    }
+    for (person in results) {
+        Text("${person.name} · ${person.number} · ${person.status}")
+        if (person.detail.isNotEmpty()) Text(person.detail)
+    }
+    if (results.isEmpty() && receipts.attempted(eventKey)) Text("旧版短信记录 · 发送结果未知")
+}
+
+@Composable
 private fun LiveSosAlertSettings(monitorActive: Boolean) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(SosNotification.isEnabled(context, live = true)) }
@@ -224,22 +271,4 @@ private fun LiveSosAlertSettings(monitorActive: Boolean) {
         } else settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null)))
     }) { Text(if (enabled) "管理 SOS 通知" else "开启 SOS 通知") }
-}
-
-@Composable
-internal fun D3OtaScreen(watch: D3Watch?, onBack: () -> Unit, modifier: Modifier) {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedButton(onClick = onBack) { Text("返回设备详情") }
-        Text("手表升级", style = MaterialTheme.typography.headlineMedium)
-        Text(if (watch?.identity == null) "请先连接手表" else watch.otaMessage)
-        watch?.ota?.let { state ->
-            val why = listOf("无", "手表缺少升级引导程序", "手表分区不匹配", "存储未就绪", "电量条件不满足", "已有任务在运行")
-            if (state.reason != 0) Text("原因 · ${why[state.reason]}")
-            if (state.capabilities != 0L) Text("当前手机版本提供升级能力查询。")
-        }
-        OutlinedButton(enabled = watch?.identity != null && watch.canInteract, onClick = { watch?.queryOtaAvailability() }) {
-            Text("查询升级能力")
-        }
-    }
 }

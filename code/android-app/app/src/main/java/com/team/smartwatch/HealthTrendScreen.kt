@@ -68,7 +68,8 @@ internal fun HealthTrendScreen(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("最新示例记录", style = typography.labelLarge, color = colors.onSurfaceVariant)
                 Text(latest?.let(metric::format) ?: "无记录", color = metric.accent, style = typography.headlineMedium)
-                TrendChart(metric)
+                TrendChart(metric, metric.samples.map { it?.toDouble() }, metric.min, metric.max,
+                    listOf("09:30", "21:30", "次日 09:30"))
                 Text("折线断开处表示无记录", style = typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
@@ -87,14 +88,44 @@ internal fun HealthTrendScreen(
 }
 
 @Composable
-private fun TrendChart(metric: HealthTrendMetric) {
+internal fun LiveHealthTrendScreen(
+    metric: HealthTrendMetric, hours: List<LiveHealthHour>, onBack: () -> Unit, modifier: Modifier,
+) {
+    val values = hours.map { if (metric == HealthTrendMetric.HEART_RATE) it.heart else it.oxygen }
+    val chart = values.map { it?.let { value -> value / if (metric == HealthTrendMetric.HEART_RATE) 10.0 else 100.0 } }
+    val min = minOf(metric.min, kotlin.math.floor(chart.filterNotNull().minOrNull() ?: metric.min.toDouble()).toInt())
+    val max = maxOf(metric.max, kotlin.math.ceil(chart.filterNotNull().maxOrNull() ?: metric.max.toDouble()).toInt())
+    fun show(value: Long) = if (metric == HealthTrendMetric.HEART_RATE) formatD3HeartRate(value) else formatD3Oxygen(value)
+    fun label(hour: Long) = beijingTime(hour * HEALTH_HOUR_MS).take(5)
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedButton(onClick = onBack) { Text("返回健康详情") }
+        Text("${metric.title} · 24 小时真实记录", style = MaterialTheme.typography.headlineSmall)
+        Text("北京时间 · 每小时保留首条有效读数")
+        if (values.none { it != null }) Text("暂无真实记录。连接手表并取得有效读数后会出现在这里。")
+        TrendChart(metric, chart, min, max, listOf(label(hours.first().hour),
+            label(hours[hours.size / 2].hour), label(hours.last().hour)))
+        Text("折线断开处表示该时段无有效记录")
+        for (i in hours.indices.reversed()) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label(hours[i].hour))
+                Text(values[i]?.let(::show) ?: "无记录")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrendChart(
+    metric: HealthTrendMetric, samples: List<Double?>, min: Int, max: Int, labels: List<String>,
+) {
     val colors = MaterialTheme.colorScheme
     val labelStyle = MaterialTheme.typography.labelSmall
     val gridColor = colors.outlineVariant
     val chartHeight = 154.dp
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.height(chartHeight), verticalArrangement = Arrangement.SpaceBetween) {
-            for (tick in listOf(metric.max, (metric.min + metric.max) / 2, metric.min)) {
+            for (tick in listOf(max, (min + max) / 2, min)) {
                 Text("$tick", style = labelStyle, color = colors.onSurfaceVariant)
             }
         }
@@ -110,10 +141,10 @@ private fun TrendChart(metric: HealthTrendMetric) {
                     drawLine(gridColor, Offset(inset, y), Offset(size.width - inset, y), strokeWidth = 1.dp.toPx())
                 }
                 var previous: Offset? = null
-                metric.samples.forEachIndexed { index, value ->
+                samples.forEachIndexed { index, value ->
                     val point = value?.let {
-                        val fraction = (it - metric.min).toFloat() / (metric.max - metric.min)
-                        Offset(inset + width * index / metric.samples.lastIndex, inset + height * (1f - fraction))
+                        val fraction = (it - min).toFloat() / (max - min)
+                        Offset(inset + width * index / samples.lastIndex, inset + height * (1f - fraction))
                     }
                     if (point != null) {
                         previous?.let { drawLine(metric.accent, it, point, strokeWidth = 2.dp.toPx()) }
@@ -123,9 +154,9 @@ private fun TrendChart(metric: HealthTrendMetric) {
                 }
             }
             Box(Modifier.fillMaxWidth()) {
-                Text("09:30", Modifier.align(Alignment.CenterStart), style = labelStyle)
-                Text("21:30", Modifier.align(Alignment.Center), style = labelStyle)
-                Text("次日 09:30", Modifier.align(Alignment.CenterEnd), style = labelStyle)
+                Text(labels[0], Modifier.align(Alignment.CenterStart), style = labelStyle)
+                Text(labels[1], Modifier.align(Alignment.Center), style = labelStyle)
+                Text(labels[2], Modifier.align(Alignment.CenterEnd), style = labelStyle)
             }
         }
     }

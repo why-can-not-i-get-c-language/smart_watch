@@ -114,7 +114,19 @@ internal fun d3SafetyMutationResult(p: ByteArray, epoch: Long, event: D3SafetyEv
     return event.copy(revision = revision, phase = phase, flags = flags, updatedMs = p.u32(17))
 }
 
-internal data class D3OtaAvailability(val state: Int, val reason: Int, val capabilities: Long)
+internal data class D3OtaAvailability(
+    val state: Int, val reason: Int, val capabilities: Long, val hardware: Int = 0, val revision: Int = 0,
+    val target: Long = 0, val maxImage: Long = 0, val maxChunk: Int = 0, val headerBytes: Int = 0,
+    val confirmed: Int = 0, val lastError: Long = 0, val manifest: D3OtaHeader? = null,
+    val activeBase: Long = 0,
+) {
+    fun has(bit: Long) = capabilities and bit != 0L
+
+    val statusLabel: String get() = listOf("禁用", "空闲", "准备中", "接收中", "校验中",
+        "已校验", "等待安装", "正在安装", "安装成功", "失败")[state]
+    val reasonLabel: String get() = listOf("无", "手表缺少升级引导程序", "手表分区不匹配",
+        "存储未就绪", "电量条件不满足", "有活动任务")[reason]
+}
 
 internal fun d3OtaAvailability(p: ByteArray): D3OtaAvailability {
     p.checkReply()
@@ -124,5 +136,10 @@ internal fun d3OtaAvailability(p: ByteArray): D3OtaAvailability {
     }
     val manifest = p.littleEndian(33, 2)
     require(manifest == 64L || manifest == 0L && p.slice(37..100).all { it.toInt() == 0 }) { "升级镜像状态无效" }
-    return D3OtaAvailability(p.u8(2), p.u8(3), p.u32(5))
+    val header = if (manifest == 64L) decodeOtaHeader(p.copyOfRange(37, 101)) else null
+    val offset = p.u32(25)
+    require(offset <= (header?.size?.toLong() ?: 0L) && offset % 4 == 0L) { "升级确认偏移无效" }
+    return D3OtaAvailability(p.u8(2), p.u8(3), p.u32(5), p.littleEndian(9, 2).toInt(),
+        p.littleEndian(11, 2).toInt(), p.u32(13), p.u32(17), p.littleEndian(21, 2).toInt(),
+        p.littleEndian(23, 2).toInt(), offset.toInt(), p.u32(29), header, p.u32(101))
 }

@@ -204,7 +204,7 @@ internal fun D3HistoryScreen(
     }
 }
 
-private suspend fun D3Watch.awaitFeatureReady(): Boolean =
+internal suspend fun D3Watch.awaitFeatureReady(): Boolean =
     withTimeoutOrNull(20_000L) { snapshotFlow { identity != null && canInteract }.first { it } } ?: false
 
 private fun D3HistoryRecord.description() = when (type) {

@@ -38,6 +38,7 @@ internal class D3Watch(
     private val safetyMonitorActive: () -> Boolean = { false },
     private val liveSms: LiveSosSms? = null,
     private val rememberSafety: suspend (String, D3SafetyQueue) -> D3SafetyQueue = { _, queue -> queue },
+    private val recordHealth: ((String, Long, Long?, Long?) -> Unit)? = null,
     private val safetyAlert: ((String, Long, Long, Boolean) -> Unit)? = null,
 ) {
     private data class DeferredAction(
@@ -62,6 +63,9 @@ internal class D3Watch(
         private set
     var ota by mutableStateOf<D3OtaAvailability?>(null)
         private set
+    var otaBusy by mutableStateOf(false)
+        private set
+    private val otaConnection = Any()
     var otaMessage by mutableStateOf("请先查询手表")
         private set
     var safetyQueue by mutableStateOf<D3SafetyQueue?>(null)
@@ -71,6 +75,8 @@ internal class D3Watch(
     var safetyCurrent by mutableStateOf(false)
         private set
     var safetyMessage by mutableStateOf("等待手表 SOS 查询")
+        private set
+    var hasSafetyAttention by mutableStateOf(false)
         private set
     var autoSmsMessage by mutableStateOf<String?>(null)
         private set
@@ -175,6 +181,13 @@ internal class D3Watch(
         val reply = client.request(D3Command.STATUS)
         val fresh = d3Status(reply.payload)
         snapshot = D3Snapshot(fresh, reply.received.unixMs, reply.received.elapsedMs)
+        identity?.uid?.let { uid ->
+            fun freshValue(reading: D3Reading) = reading.value?.takeIf {
+                reading.state == D3DataState.VALID &&
+                    reading.ageMs?.let { it + reply.elapsedMs.coerceAtLeast(0L) < 1_000L } == true
+            }
+            recordHealth?.invoke(uid, reply.received.unixMs, freshValue(fresh.heart), freshValue(fresh.oxygen))
+        }
         message = "已读取手表状态"
         if (unconfirmed) {
             setUnconfirmed(false)
@@ -418,7 +431,12 @@ internal class D3Watch(
         if (healthSupported == false) return
         perform(keepSnapshotOnFailure = true, passive = true) {
             try {
-                health = d3Health(readExtensionReply(uid, D3Command.GET_HEALTH, attempts = 1))
+                val reply = readExtensionReply(uid, D3Command.GET_HEALTH, attempts = 1)
+                val reading = d3Health(reply)
+                health = reading
+                recordHealth?.invoke(uid, reply.received.unixMs,
+                    reading.readingAt(reading.heart, reply.received.elapsedMs).value,
+                    reading.readingAt(reading.oxygen, reply.received.elapsedMs).value)
                 healthSupported = true
                 healthMessage = "已读取手表健康详情"
             } catch (error: RuntimeException) {
@@ -431,17 +449,143 @@ internal class D3Watch(
     }
 
     fun queryOtaAvailability() {
+        otaOperation("正在查询升级能力") { uid ->
+            val remote = requestOta(uid, D3Command.OTA_QUERY)
+            val installing = featureStore.otaInstall?.takeIf { it.uid == uid && it.connection !== otaConnection }
+            otaMessage = when {
+                installing != null && remote.state == 8 && identity?.firmware == installing.header.firmware &&
+                    (remote.manifest?.bytes?.contentEquals(installing.header.bytes) != false) -> {
+                    featureStore.otaInstall = null
+                    "升级成功 · 已读回 ${installing.header.firmware}"
+                }
+                installing != null && remote.state == 9 &&
+                    (remote.manifest?.bytes?.contentEquals(installing.header.bytes) != false) -> {
+                    featureStore.otaInstall = null
+                    "手表报告安装失败 · 错误 ${remote.lastError}"
+                }
+                installing != null -> "安装结果待确认 · ${remote.statusLabel} · 实际版本 ${identity?.firmware}"
+                remote.capabilities == 0L -> "手表当前未开放无线升级"
+                else -> "已读取升级状态 · ${remote.statusLabel}"
+            }
+        }
+    }
+
+    fun transferOta(file: D3OtaSelection) {
+        if (identity?.uid != file.uid) return
+        otaOperation("准备传输固件") { uid ->
+            val status = queryStatus(keepSnapshot = true)
+            val latest = checkNotNull(snapshot)
+            val device = checkNotNull(identity)
+            checkOtaSafety(uid)
+            val epoch = safetyQueue?.epoch.takeIf { safetyCurrent }
+            val sameBoot = featureStore.otaCheckpoint?.takeIf { it.uid == uid }?.sameBoot(latest, epoch, otaConnection) == true
+            val checkpoint = D3OtaCheckpoint(uid, epoch, status.second.uptimeMs, latest.receivedElapsedMs, otaConnection)
+            var nextSafetyCheck = android.os.SystemClock.elapsedRealtime() + 1_500L
+            val transfer = D3OtaTransfer(
+                request = { command, bytes ->
+                    if (command == D3Command.OTA_BEGIN) featureStore.otaCheckpoint = checkpoint
+                    requestOta(uid, command, bytes)
+                },
+                safetyCheck = {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now >= nextSafetyCheck) {
+                        checkOtaSafety(uid)
+                        nextSafetyCheck = now + 1_500L
+                    }
+                },
+            )
+            transfer.transfer(file.image, device, sameBoot)
+            featureStore.otaCheckpoint = checkpoint
+            otaMessage = "手表已完成整包校验 · 请单独确认安装"
+        }
+    }
+
+    fun installOta(file: D3OtaSelection) {
+        if (identity?.uid != file.uid) return
+        otaOperation("正在核对安装条件") { uid ->
+            check(featureStore.otaInstall == null) { "请先核对上一次安装结果" }
+            val remote = requestOta(uid, D3Command.OTA_QUERY)
+            remote.matchTarget(file.image, checkNotNull(identity))
+            remote.matchImage(file.image)
+            check(remote.state == 5 && remote.reason == 0 && remote.has(OTA_INSTALL) &&
+                remote.confirmed == file.image.header.size) { "手表尚未达到安装条件" }
+            val (reply, fresh) = queryStatus(keepSnapshot = true)
+            check(fresh.voltage.value?.let { it >= 3650 } == true &&
+                fresh.voltage.ageMs?.let { it + reply.elapsedMs.coerceAtLeast(0L) <= 5_000L } == true) {
+                "安装需要手表有效电压至少 3650 mV，请先充电或刷新"
+            }
+            checkOtaSafety(uid)
+            featureStore.otaInstall = D3OtaInstall(uid, file.image.header, otaConnection,
+                android.os.SystemClock.elapsedRealtime() + 60_000L)
+            otaMessage = "正在请求安装 · 断开后重新连接检查结果"
+            try {
+                val reply = requestOta(uid, D3Command.OTA_FINISH, file.image.header.finishPayload(1))
+                check(reply.state in 6..8) { "安装结果待确认，请重新连接并查询" }
+                otaMessage = "手表已受理安装 · 重连后核对版本"
+            } catch (error: D3DeviceError) {
+                // A direct firmware rejection is different from losing a reply during reboot.
+                featureStore.otaInstall = null
+                throw error
+            }
+        }
+    }
+
+    fun abortOta(expected: D3OtaHeader) {
+        otaOperation("正在中止升级任务") { uid ->
+            val remote = requestOta(uid, D3Command.OTA_QUERY)
+            require(remote.has(OTA_RECEIVE) && remote.state in listOf(2, 3, 4, 5, 9) &&
+                remote.manifest?.bytes?.contentEquals(expected.bytes) == true) { "手表上的升级任务已变化" }
+            val after = requestOta(uid, D3Command.OTA_ABORT, expected.finishPayload(0))
+            check(after.manifest == null) { "请重新查询并确认手表是否已释放镜像" }
+            featureStore.otaCheckpoint = null
+            featureStore.otaInstall = null
+            otaMessage = "手表已确认中止升级任务"
+        }
+    }
+
+    fun pauseOtaOperation() {
+        if (otaBusy) job?.cancel()
+    }
+
+    private fun otaOperation(label: String, operation: suspend (String) -> Unit) {
         val uid = identity?.uid ?: return
         perform(keepSnapshotOnFailure = true) {
-            ota = null
-            otaMessage = "正在查询升级能力"
+            otaBusy = true
+            otaMessage = label
             try {
-                ota = readExtension(uid, D3Command.OTA_QUERY, decode = ::d3OtaAvailability)
-                otaMessage = if (ota?.capabilities == 0L) "手表当前未开放无线升级" else "已读取手表升级能力"
+                operation(uid)
+            } catch (cancelled: CancellationException) {
+                otaMessage = "操作已暂停，重新查询手表确认进度"
+                throw cancelled
             } catch (error: RuntimeException) {
-                if (error is CancellationException) throw error
-                otaMessage = error.message ?: "无法查询升级能力"
+                otaMessage = if (featureStore.otaInstall?.uid == uid)
+                    "安装结果待确认，请重新连接并查询" else error.message ?: "升级操作未确认"
+            } finally {
+                otaBusy = false
             }
+        }
+    }
+
+    private suspend fun requestOta(uid: String, command: D3Command, bytes: ByteArray = byteArrayOf()): D3OtaAvailability {
+        val result = if (command == D3Command.OTA_QUERY)
+            readExtension(uid, command, decode = ::d3OtaAvailability)
+        else {
+            prepareExtension(uid)
+            require(services?.supports(D3Command.OTA_QUERY) != false) { "手表未开放无线升级" }
+            d3OtaAvailability(client.request(command, attempts = 2, attemptTimeoutMs = 31_500L) { bytes }.payload)
+        }
+        ota = result
+        return result
+    }
+
+    private suspend fun checkOtaSafety(uid: String) {
+        if (safetySupported == false || services?.supports(D3Command.GET_SAFETY_EVENTS) == false) return
+        try {
+            receiveSafety(uid)
+            check(safetyQueue?.events?.none { it.active } == true) { "手表有求助事件，升级已暂停" }
+        } catch (error: D3DeviceError) {
+            if (error.code != 3) throw error
+            safetySupported = false
         }
     }
 
@@ -450,27 +594,35 @@ internal class D3Watch(
         if (rawUsed || safetySupported == false || !canReceiveSafety()) return
         perform(keepSnapshotOnFailure = true, passive = true) {
             try {
-                val session = safetySession
-                val wireQueue = querySafety(uid, returnWireQueue = true)
-                val queue = checkNotNull(safetyQueue)
-                if (session == safetySession && canReceiveSafety()) {
-                    updateSafetyAlerts(uid, queue)
-                    updateAutomaticSafetySms(uid, queue, wireQueue)
-                }
-                val revisions = queue.events.map { it.id to it.revision }.toSet()
-                triedAcks.retainAll(revisions)
-                val pending = queue.events.firstOrNull { !it.acknowledged && (it.id to it.revision) !in triedAcks }
-                if (pending != null && !waitingForInteraction && canReceiveSafety() && services?.supports(D3Command.ACK_SAFETY_EVENT) != false) {
-                    triedAcks.add(pending.id to pending.revision)
-                    val confirmed = safetyMutation(uid, queue.epoch, pending, cancel = false)
-                    saveSafety(uid, queue.copy(events = queue.events.map { if (it.id == confirmed.id) confirmed else it }))
-                }
+                receiveSafety(uid)
             } catch (error: RuntimeException) {
                 if (error is CancellationException) throw error
                 if (error is D3DeviceError && error.code == 3 && safetySupported != true) safetySupported = false
                 safetyCurrent = false
                 safetyMessage = error.message ?: "SOS 查询失败，等待重新读取"
             }
+        }
+    }
+
+    private suspend fun receiveSafety(uid: String) {
+        val session = safetySession
+        val wireQueue = querySafety(uid, returnWireQueue = true)
+        val queue = checkNotNull(safetyQueue)
+        if (session == safetySession && canReceiveSafety()) {
+            updateSafetyAlerts(uid, queue)
+            updateAutomaticSafetySms(uid, queue, wireQueue)
+            hasSafetyAttention = queue.events.any {
+                it.phase == 2 && it.active && liveSms?.attempted(uid, queue.epoch, it.id) != true
+            }
+        }
+        val revisions = queue.events.map { it.id to it.revision }.toSet()
+        triedAcks.retainAll(revisions)
+        val pending = queue.events.firstOrNull { !it.acknowledged && (it.id to it.revision) !in triedAcks }
+        if (pending != null && !waitingForInteraction && canReceiveSafety() &&
+            services?.supports(D3Command.ACK_SAFETY_EVENT) != false) {
+            triedAcks.add(pending.id to pending.revision)
+            val confirmed = safetyMutation(uid, queue.epoch, pending, cancel = false)
+            saveSafety(uid, queue.copy(events = queue.events.map { if (it.id == confirmed.id) confirmed else it }))
         }
     }
 
@@ -628,6 +780,7 @@ internal class D3Watch(
         stopSafetySmsPreparation()
         deferredAction = null
         safetyCurrent = false
+        hasSafetyAttention = false
     }
 
     fun pauseSafetyPolling() {

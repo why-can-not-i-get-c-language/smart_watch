@@ -105,6 +105,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
         !activity.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
     private val liveSosSms = PhoneSosSms(activity.applicationContext)
+    private val trendStore = HealthTrendStore(activity.applicationContext)
     private val safetyLedger = D3SafetyLedger(activity.applicationContext)
     private val featureStore = ViewModelProvider(activity)[D3FeatureStore::class.java]
     private val handler = Handler(Looper.getMainLooper())
@@ -235,7 +236,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                         return@Scaffold
                     }
                     D3DetailPage.OTA -> {
-                        D3OtaScreen(d3Watch, returnToDetails, Modifier.padding(padding))
+                        D3OtaScreen(d3Watch, featureStore, connectingOrConnected, reconnect, returnToDetails, Modifier.padding(padding))
                         return@Scaffold
                     }
                     null -> Unit
@@ -773,7 +774,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                         if (pending) unconfirmedTime.add(address) else unconfirmedTime.remove(address)
                     }, diagnostics = d3Diagnostics, featureStore = featureStore,
                     safetyForeground = ::safetyUiActive, safetyMonitorActive = { safetyMonitorActive },
-                    liveSms = liveSosSms, rememberSafety = safetyLedger::remember,
+                    liveSms = liveSosSms, rememberSafety = safetyLedger::remember, recordHealth = trendStore::record,
                     safetyAlert = { uid, epoch, id, active ->
                         SosNotification.updateLive(activity.applicationContext, uid, epoch, id, active)
                     })
