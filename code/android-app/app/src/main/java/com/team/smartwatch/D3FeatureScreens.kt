@@ -88,6 +88,7 @@ internal fun D3ReminderScreen(watch: D3Watch?, linking: Boolean, onReconnect: ()
                 onClick = { watch?.saveReminderSettings(shown) },
             ) { Text("保存到手表") }
         }
+        DailyWatchAlarmPanel(watch)
     }
 }
 

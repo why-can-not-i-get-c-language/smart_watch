@@ -187,7 +187,7 @@ class MainActivity : ComponentActivity() {
                             fallSos, returnHome, Modifier.padding(padding), demonstration = false,
                         )
                     } else if (phonePage == PhonePage.WEATHER) {
-                        PhoneWeatherScreen(forecast, clockTick.utcMillis, returnHome, Modifier.padding(padding))
+                        PhoneWeatherScreen(forecast, clockTick.utcMillis, returnHome, Modifier.padding(padding), ble.d3Watch)
                     } else if (phonePage == PhonePage.HEALTH) {
                         D3HealthScreen(ble.d3Watch, lifecycle, returnHome, Modifier.padding(padding),
                             onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) })

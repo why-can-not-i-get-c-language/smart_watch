@@ -330,7 +330,7 @@ internal fun rememberWeatherRefresh(model: PhoneWeatherViewModel): () -> Unit {
 }
 
 @Composable
-internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack: () -> Unit, modifier: Modifier) {
+internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack: () -> Unit, modifier: Modifier, watch: D3Watch? = null) {
     val forecast = model.forecast
     val today = forecast?.takeIf { it.date == forecastDate(now, it.zone) }
     val context = LocalContext.current
@@ -361,7 +361,14 @@ internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack:
         } else if (forecast != null) {
             Text("旧预报已过期，请刷新")
         }
-        Text("同步至手表待联调", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val current = forecast?.current?.takeIf { it.toWatchWeather(now) != null }
+        OutlinedButton(enabled = watch?.canSendWeather == true && watch.canInteract && current != null,
+            onClick = { current?.let { watch?.sendCurrentWeather(it) } }) { Text("同步到手表") }
+        Text(when {
+            watch?.identity == null -> "连接手表后可检查天气同步能力"
+            !watch.canSendWeather -> "天气同步待手表端接口接入"
+            else -> watch.weatherSyncMessage ?: "校时后可同步当前天气"
+        }, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = {
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL)))

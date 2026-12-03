@@ -13,6 +13,29 @@ import org.junit.Test
 
 class PhoneFeaturesTest {
     @Test
+    fun dailyAlarmPortRequiresIndependentReadback() = runBlocking {
+        val changed = DailyWatchAlarm(true, 6, 5)
+        var accepted = DailyWatchAlarm(false, 7, 0)
+        var reads = 0
+        val fake = object : WatchOptionalPorts {
+            override fun supportsDailyAlarm(services: D3Services) = true
+            override fun supportsWeather(services: D3Services) = false
+            override suspend fun readDailyAlarm(): DailyWatchAlarm {
+                reads++
+                return accepted
+            }
+            override suspend fun writeDailyAlarm(value: DailyWatchAlarm) {
+                if (value.enabled) accepted = value
+            }
+            override suspend fun sendWeather(payload: ByteArray) = error("no weather capability")
+        }
+        assertEquals("06:05", changed.timeLabel)
+        assertEquals(changed, fake.writeVerifiedAlarm(changed))
+        assertTrue(runCatching { fake.writeVerifiedAlarm(changed.copy(enabled = false)) }.isFailure)
+        assertEquals(2, reads)
+    }
+
+    @Test
     fun multipartSmsReceiptsDistinguishSentFailedAndMissingCallbacks() {
         assertEquals("等待发送结果", sosSmsResultLabel("100", 10_000))
         assertEquals("部分发送失败", sosSmsResultLabel("102", 10_000))

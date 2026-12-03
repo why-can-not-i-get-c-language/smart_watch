@@ -39,6 +39,7 @@ internal class D3Watch(
     private val liveSms: LiveSosSms? = null,
     private val rememberSafety: suspend (String, D3SafetyQueue) -> D3SafetyQueue = { _, queue -> queue },
     private val recordHealth: ((String, Long, Long?, Long?) -> Unit)? = null,
+    private val optionalPorts: WatchOptionalPorts? = null,
     private val safetyAlert: ((String, Long, Long, Boolean) -> Unit)? = null,
 ) {
     private data class DeferredAction(
@@ -54,7 +55,15 @@ internal class D3Watch(
     private var unconfirmed = unconfirmedBeforeConnect
     private var rawUsed = false
     private var servicesProbed = false
-    private var services: D3Services? = null
+    private var services by mutableStateOf<D3Services?>(null)
+    val canReadDailyAlarm get() = identity != null && services?.let { optionalPorts?.supportsDailyAlarm(it) } == true
+    val canSendWeather get() = identity != null && services?.let { optionalPorts?.supportsWeather(it) } == true
+    var dailyAlarm by mutableStateOf<DailyWatchAlarm?>(null)
+        private set
+    var dailyAlarmMessage by mutableStateOf<String?>(null)
+        private set
+    var weatherSyncMessage by mutableStateOf<String?>(null)
+        private set
     var health by mutableStateOf<D3Health?>(null)
         private set
     var healthSupported by mutableStateOf<Boolean?>(null)
@@ -425,6 +434,54 @@ internal class D3Watch(
             read()
         }
     } ?: throw D3ResponseTimeout()
+
+    fun loadDailyAlarm() = runDailyAlarm(null)
+
+    fun saveDailyAlarm(value: DailyWatchAlarm) = runDailyAlarm(value)
+
+    private fun runDailyAlarm(value: DailyWatchAlarm?) {
+        val uid = identity?.uid ?: return
+        val port = optionalPorts ?: return
+        if (!canReadDailyAlarm) return
+        perform(keepSnapshotOnFailure = true) {
+            dailyAlarmMessage = "正在读取手表闹钟"
+            try {
+                prepareExtension(uid)
+                dailyAlarm = if (value == null) port.readDailyAlarm() else port.writeVerifiedAlarm(value)
+                dailyAlarmMessage = if (value == null) "已读回手表闹钟" else "手表已确认保存"
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (value != null) dailyAlarm = null
+                dailyAlarmMessage = error.message ?: "请重新读取手表闹钟"
+            }
+        }
+    }
+
+    fun sendCurrentWeather(weather: CurrentWeather) {
+        val uid = identity?.uid ?: return
+        val port = optionalPorts ?: return
+        if (!canSendWeather) return
+        perform(keepSnapshotOnFailure = true) {
+            weatherSyncMessage = "正在核对手表时间"
+            try {
+                prepareExtension(uid)
+                val (reply, status) = queryStatus(keepSnapshot = true)
+                check(identity?.uid == uid) { "手表身份已变化" }
+                val utc = status.time.value
+                check(utc != null && kotlin.math.abs(utc - reply.received.unixMs / 1000L) <= 2L) {
+                    "请先校准手表时间"
+                }
+                val payload = weather.toWatchWeather(System.currentTimeMillis())
+                    ?: error("当前天气已过期，请刷新")
+                weatherSyncMessage = "正在同步到手表"
+                port.sendWeather(payload.encodeDraftWeather())
+                weatherSyncMessage = "已同步到手表"
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                weatherSyncMessage = error.message ?: "天气同步结果待确认"
+            }
+        }
+    }
 
     fun pollHealth() {
         val uid = identity?.uid ?: return
