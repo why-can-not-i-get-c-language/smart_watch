@@ -58,8 +58,8 @@ android {
         applicationId = "com.team.smartwatch.prototype"
         minSdk = 24
         targetSdk = 37
-        versionCode = 47
-        versionName = "1.8.35"
+        versionCode = 48
+        versionName = "1.8.36"
         buildConfigField("boolean", "NEARBY_PERMISSION_PREVIEW", "false")
         buildConfigField("boolean", "D3_FAULT_INJECTION", "false")
     }

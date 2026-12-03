@@ -88,7 +88,7 @@ class BleIntegrationActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val integration = BleIntegration(this)
-        setContent { MaterialTheme { integration.Screen() } }
+        setContent { MaterialTheme(colorScheme = WatchOverviewColors) { integration.Screen() } }
     }
 }
 
@@ -744,7 +744,7 @@ internal class BleIntegration(private val activity: ComponentActivity) {
                 services = connection.services.map { service ->
                     Service(service.uuid.toString(), service.characteristics.map(::describe))
                 }
-                connectionStatus = "BLE 已连接，发现 ${services.size} 个 GATT 服务。"
+                connectionStatus = if (BuildConfig.D3_FAULT_INJECTION) "BLE 已连接，发现 ${services.size} 个 GATT 服务。" else "手表已连接"
                 val channel = BlunoSerialChannel(connection, handler) { failure ->
                     if (gatt === connection) closeConnection(connectionUnavailableReason() ?: failure)
                 }

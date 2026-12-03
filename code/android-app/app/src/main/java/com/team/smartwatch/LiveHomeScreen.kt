@@ -37,27 +37,25 @@ internal fun LiveHomeScreen(
     modifier: Modifier = Modifier,
     liveWatchStatus: @Composable () -> Unit,
 ) {
-    MaterialTheme(colorScheme = WatchOverviewColors) {
-        val colors = MaterialTheme.colorScheme
-        Surface(modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("智能手表", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onConnection) {
-                        Text(if (deviceReady) "设备详情" else "设备连接")
-                    }
-                    OutlinedButton(onClick = onFavorites) { Text("蓝牙收藏") }
-                    if (onEmergencyContacts != null) {
-                        OutlinedButton(onClick = onEmergencyContacts) { Text("紧急联系人") }
-                    }
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("智能手表", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onConnection) {
+                    Text(if (deviceReady) "设备详情" else "设备连接")
                 }
-                weather()
-                liveWatchStatus()
-                if (onDemo != null) OutlinedButton(onClick = onDemo) { Text("进入功能演示") }
+                OutlinedButton(onClick = onFavorites) { Text("蓝牙收藏") }
+                if (onEmergencyContacts != null) {
+                    OutlinedButton(onClick = onEmergencyContacts) { Text("紧急联系人") }
+                }
             }
+            weather()
+            liveWatchStatus()
+            if (onDemo != null) OutlinedButton(onClick = onDemo) { Text("进入功能演示") }
         }
     }
 }

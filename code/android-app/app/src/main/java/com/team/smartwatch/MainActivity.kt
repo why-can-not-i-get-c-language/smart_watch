@@ -11,9 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -22,24 +20,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.delay
-
-private val HealthColors = lightColorScheme(
-    primary = Color(0xFFA9360B),
-    secondary = Color(0xFF17598E),
-    tertiary = Color(0xFF814406),
-    background = Color(0xFFF8F7FB),
-    surface = Color.White,
-    surfaceContainer = Color.White,
-    primaryContainer = Color(0xFFFFE3D1),
-    onBackground = Color(0xFF1E2631),
-    onSurface = Color(0xFF1E2631),
-    onSurfaceVariant = Color(0xFF5E6673),
-    outline = Color(0xFF767D88),
-)
 
 private enum class BleEntryAction { BROWSE, CONNECT_FAVORITE, SCAN }
 private enum class PhonePage { HISTORY, WEATHER, CONTACTS, HEALTH, SAFETY }
@@ -65,11 +47,11 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && SosNotification.isLiveOpen(intent)) liveSosNotificationOpen++
         if (savedInstanceState == null && intent.action == SosNotification.OPEN_SOS) sosNotificationOpen++
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
-            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK),
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
-            MaterialTheme(colorScheme = HealthColors) {
+            MaterialTheme(colorScheme = WatchOverviewColors) {
                 val demoAvailable = BuildConfig.D3_FAULT_INJECTION
                 var showDemo by rememberSaveable { mutableStateOf(false) }
                 val demoMode = demoAvailable && showDemo
@@ -155,11 +137,6 @@ class MainActivity : ComponentActivity() {
                     showReminder || showLowActivity || showFallSos || phonePage == PhonePage.HISTORY)
                 val isHome = !showBle && !demoSubpage &&
                     (phonePage == null || phonePage == PhonePage.HISTORY)
-                SideEffect {
-                    val bars = WindowCompat.getInsetsController(window, window.decorView)
-                    bars.isAppearanceLightStatusBars = !isHome
-                    bars.isAppearanceLightNavigationBars = !isHome
-                }
                 BackHandler(enabled = !isHome || demoMode) {
                     when {
                         showBle -> showBle = false
@@ -190,7 +167,7 @@ class MainActivity : ComponentActivity() {
                     }
                     return@MaterialTheme
                 }
-                Scaffold(containerColor = if (isHome) WatchOverviewColors.background else HealthColors.background) { padding ->
+                Scaffold { padding ->
                     val metric = trend
                     if (phonePage == PhonePage.CONTACTS) {
                         EmergencyContactScreen(

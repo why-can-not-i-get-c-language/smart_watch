@@ -105,8 +105,6 @@ internal fun D3HealthScreen(
                 "等待新的有效结果" else healthMeasurement[current.measurement]
             Text("信号质量 · $quality")
             Text("测量状态 · $measurement")
-            Text("原始采样距今 ${sourceAge?.let { "$it 毫秒" } ?: "未知"}")
-            Text("结果距今 · 心率 ${current.ageAt(current.heart.ageMs, tick)?.let { "$it 毫秒" } ?: "未知"} · 血氧 ${current.ageAt(current.oxygen.ageMs, tick)?.let { "$it 毫秒" } ?: "未知"}")
         }
     }
 }

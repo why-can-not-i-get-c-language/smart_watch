@@ -26,17 +26,18 @@ import java.util.TimeZone
 internal fun D3WatchPanel(watch: D3Watch) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("手表数据 · D3", style = MaterialTheme.typography.titleMedium)
+            Text("手表数据", style = MaterialTheme.typography.titleMedium)
             Text(watch.message)
             watch.identity?.let { identity ->
-                SelectionContainer { Text("设备 UID ${identity.uid}") }
                 Text("固件 ${identity.firmware}")
-                val board = if (identity.hardware == 1) "STM32F411CEU6" else identity.hardware.toString()
-                val revision = if (identity.revision == 0) "未知" else identity.revision.toString()
-                Text("硬件 $board · 修订 $revision")
+                if (watch.diagnostics != null) {
+                    SelectionContainer { Text("设备 UID ${identity.uid}") }
+                    val board = if (identity.hardware == 1) "STM32F411CEU6" else identity.hardware.toString()
+                    val revision = if (identity.revision == 0) "未知" else identity.revision.toString()
+                    Text("硬件 $board · 修订 $revision")
+                }
             }
             watch.status?.let { status ->
-                Text("最近一次状态快照", style = MaterialTheme.typography.titleSmall)
                 Text("手表时间 ${renderReading(status.time, ::formatD3Time)}")
                 val stepsLabel = d3StepsLabel(status.stepsScope)
                 Text("$stepsLabel ${renderReading(status.steps) { "$it 步" }}")
@@ -48,7 +49,7 @@ internal fun D3WatchPanel(watch: D3Watch) {
             if (watch.waitingForInteraction) Text("等待本轮查询完成…")
             OutlinedButton(enabled = watch.canInteract, onClick = watch::refresh) { Text("读取手表状态") }
             Button(enabled = watch.canSetTime, onClick = watch::calibrate) { Text("用手机当前时间校时") }
-            watch.timeAcknowledged?.let { Text("设备应答的读回时间 ${formatD3Time(it)}") }
+            if (watch.diagnostics != null) watch.timeAcknowledged?.let { Text("设备应答的读回时间 ${formatD3Time(it)}") }
             watch.timeResult?.let { Text(it) }
             watch.diagnostics?.let { D3DiagnosticsPanel(watch.canSetTime, it) }
         }
@@ -80,9 +81,7 @@ private fun D3DiagnosticsPanel(canSetTime: Boolean, diagnostics: D3CalibrationDi
 }
 
 internal fun renderReading(reading: D3Reading, format: (Long) -> String): String {
-    val value = reading.value ?: return reading.state.label
-    val age = reading.ageMs?.let { " · 采样距快照 $it ms" }.orEmpty()
-    return format(value) + age
+    return reading.value?.let(format) ?: reading.state.label
 }
 
 internal fun formatD3HeartRate(value: Long) = String.format(Locale.ROOT, "%.1f bpm", value / 10.0)

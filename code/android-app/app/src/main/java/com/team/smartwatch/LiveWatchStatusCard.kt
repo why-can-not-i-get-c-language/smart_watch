@@ -117,14 +117,12 @@ internal fun LiveWatchStatusCard(
             }
             if (snapshot != null) {
                 val data = snapshot.status
-                LiveReading("手表时间 · 读回快照", renderReading(data.time, ::formatD3Time))
+                LiveReading("手表时间", renderReading(data.time, ::formatD3Time))
                 LiveReading("电池电压", renderReading(data.voltage) { "$it mV" })
                 LiveReading("估算电量", renderReading(data.percentage) { "$it%" })
                 LiveReading("心率", renderReading(data.heart) { formatD3HeartRate(it) })
-                Text("最近接收 ${beijingTime(snapshot.receivedAtMs)}", style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
             } else if (latest != null) {
-                Text("上次接收 ${beijingTime(latest.receivedAtMs)}，请读取手表状态。")
+                Text("请重新读取手表状态")
             } else if (!linking && connectionMessage != null) {
                 Text(connectionMessage, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = onRescan) { Text("重新扫描手表") }
@@ -140,10 +138,7 @@ internal fun LiveWatchStatusCard(
                     OutlinedButton(onClick = onDisconnect) { Text("断开连接") }
                 }
                 if (watch?.waitingForInteraction == true) Text("等待本轮查询完成…")
-                if (watch?.identity?.supports(D3Command.STATUS) == true) {
-                    Text("首页前台每 ${REFRESH_SECONDS} 秒尝试更新", style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
-                }
+
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onHealth) { Text("健康详情") }

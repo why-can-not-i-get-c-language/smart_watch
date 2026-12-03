@@ -34,11 +34,11 @@ internal enum class HealthTrendMetric(
     val samples: List<Int?>,
 ) {
     HEART_RATE(
-        "心率", "bpm", 50, 110, Color(0xFFA32751),
+        "心率", "bpm", 50, 110, Color(0xFFFFA9BC),
         listOf(68, 74, 89, 82, null, 73, 66, 62, 58, null, 65, 78, 72),
     ),
     OXYGEN(
-        "血氧估算", "%", 90, 100, Color(0xFF17598E),
+        "血氧估算", "%", 90, 100, Color(0xFFA6D9FF),
         listOf(97, 98, 97, 96, null, 97, 96, 95, 96, null, 97, 98, 97),
     );
 

@@ -1,0 +1,8 @@
+<resources>
+    <style name="SmartWatchTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1319</item>
+        <item name="android:colorAccent">#B8F46E</item>
+        <item name="android:statusBarColor">#0E1319</item>
+        <item name="android:navigationBarColor">#0E1319</item>
+    </style>
+</resources>
