@@ -13,24 +13,17 @@ import org.junit.Test
 
 class PhoneFeaturesTest {
     @Test
-    fun dailyAlarmPortRequiresIndependentReadback() = runBlocking {
-        val changed = DailyWatchAlarm(true, 6, 5)
-        var accepted = DailyWatchAlarm(false, 7, 0)
-        var reads = 0
-        val fake = object : WatchOptionalPorts {
-            override fun supportsDailyAlarm(services: D3Services) = true
-            override suspend fun readDailyAlarm(): DailyWatchAlarm {
-                reads++
-                return accepted
-            }
-            override suspend fun writeDailyAlarm(value: DailyWatchAlarm) {
-                if (value.enabled) accepted = value
-            }
-        }
-        assertEquals("06:05", changed.timeLabel)
-        assertEquals(changed, fake.writeVerifiedAlarm(changed))
-        assertTrue(runCatching { fake.writeVerifiedAlarm(changed.copy(enabled = false)) }.isFailure)
-        assertEquals(2, reads)
+    fun alarmUsesOfficialLayoutAndCapability() {
+        val bytes = byteArrayOf(0,1,1,1,0x41,6,5,4,3,2,1)
+        val read = d3Alarm(bytes)
+        assertTrue(read.persisted)
+        assertEquals("06:05", read.value.timeLabel)
+        assertEquals(0x41, read.value.days)
+        assertEquals(0x01020304L, read.generation)
+        assertArrayEquals(byteArrayOf(1,1,0x41,6,5,4,3,2,1), read.value.writePayload(read.generation))
+        assertFalse(D3Services(0x3ff,7).supports(D3Command.GET_ALARM))
+        assertTrue(D3Services(0x7ff,7).supports(D3Command.GET_ALARM))
+        assertThrows(IllegalArgumentException::class.java) { d3Alarm(bytes.copyOf().apply { this[4]=0 }) }
     }
 
     @Test

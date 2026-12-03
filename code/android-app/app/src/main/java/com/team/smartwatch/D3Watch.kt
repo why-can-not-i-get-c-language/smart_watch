@@ -39,7 +39,6 @@ internal class D3Watch(
     private val liveSms: LiveSosSms? = null,
     private val rememberSafety: suspend (String, D3SafetyQueue) -> D3SafetyQueue = { _, queue -> queue },
     private val recordHealth: ((String, Long, Long?, Long?) -> Unit)? = null,
-    private val optionalPorts: WatchOptionalPorts? = null,
     private val safetyAlert: ((String, Long, Long, Boolean) -> Unit)? = null,
 ) {
     private data class DeferredAction(
@@ -56,10 +55,11 @@ internal class D3Watch(
     private var rawUsed = false
     private var servicesProbed by mutableStateOf(false)
     private var services by mutableStateOf<D3Services?>(null)
-    val canReadDailyAlarm get() = identity != null && services?.let { optionalPorts?.supportsDailyAlarm(it) } == true
+    val canReadDailyAlarm get() = identity != null && services?.supports(D3Command.GET_ALARM) == true
+    val alarmPending get() = identity?.uid?.let { featureStore.unconfirmedAlarms.containsKey(it) } == true
     val weatherCapabilityKnown get() = identity != null && servicesProbed
     val canSendWeather get() = identity != null && services?.supports(D3Command.SET_WEATHER) == true
-    var dailyAlarm by mutableStateOf<DailyWatchAlarm?>(null)
+    var dailyAlarm by mutableStateOf<D3AlarmReadback?>(null)
         private set
     var dailyAlarmMessage by mutableStateOf<String?>(null)
         private set
@@ -180,6 +180,7 @@ internal class D3Watch(
         servicesProbed = false
         services = null
         client.newSession()
+        dailyAlarm = null
         weatherAttempted = null
         weatherAcknowledgedUntil = null
         weatherSyncMessage = null
@@ -445,24 +446,70 @@ internal class D3Watch(
         }
     } ?: throw D3ResponseTimeout()
 
-    fun loadDailyAlarm() = runDailyAlarm(null)
+    private suspend fun readDailyAlarm(uid: String): D3AlarmReadback =
+        readExtension(uid, D3Command.GET_ALARM, decode = ::d3Alarm).also { dailyAlarm = it }
 
-    fun saveDailyAlarm(value: DailyWatchAlarm) = runDailyAlarm(value)
-
-    private fun runDailyAlarm(value: DailyWatchAlarm?) {
+    fun loadDailyAlarm() {
         val uid = identity?.uid ?: return
-        val port = optionalPorts ?: return
         if (!canReadDailyAlarm) return
         perform(keepSnapshotOnFailure = true) {
             dailyAlarmMessage = "正在读取手表闹钟"
             try {
-                prepareExtension(uid)
-                dailyAlarm = if (value == null) port.readDailyAlarm() else port.writeVerifiedAlarm(value)
-                dailyAlarmMessage = if (value == null) "已读回手表闹钟" else "手表已确认保存"
-            } catch (error: Exception) {
+                val result = readDailyAlarm(uid)
+                val pending = featureStore.unconfirmedAlarms.remove(uid)
+                dailyAlarmMessage = when {
+                    pending == null -> "已读回手表闹钟"
+                    result.value == pending && result.persisted -> "已保存 · 手表回读一致"
+                    else -> "手表读回与上次提交不同，请核对后再保存"
+                }
+            } catch (error: RuntimeException) {
                 if (error is CancellationException) throw error
-                if (value != null) dailyAlarm = null
-                dailyAlarmMessage = error.message ?: "请重新读取手表闹钟"
+                dailyAlarmMessage = error.message ?: "读取失败，请重试"
+            }
+        }
+    }
+
+    fun saveDailyAlarm(value: DailyWatchAlarm, baseline: D3AlarmReadback) {
+        val uid = identity?.uid ?: return
+        if (!canReadDailyAlarm || alarmPending || dailyAlarm != baseline) return
+        perform(keepSnapshotOnFailure = true) {
+            dailyAlarmMessage = "正在保存手表闹钟"
+            var commitAcknowledged = false
+            try {
+                prepareExtensionServices(uid)
+                check(canReadDailyAlarm && dailyAlarm == baseline) { "请先重新读取手表闹钟" }
+                if (value.enabled) {
+                    val (_, status) = queryStatus(keepSnapshot = true)
+                    check(identity?.uid == uid && dailyAlarm == baseline) { "连接已变化，请重新读取闹钟" }
+                    check(status.time.state == D3DataState.VALID) { "手表时间无效，请先校时再开启闹钟" }
+                }
+                featureStore.unconfirmedAlarms[uid] = value
+                val saved = d3Alarm(client.request(D3Command.SET_ALARM, attempts = 2, attemptTimeoutMs = 4_500L) {
+                    value.writePayload(baseline.generation)
+                }.payload)
+                commitAcknowledged = true
+                val read = readDailyAlarm(uid)
+                featureStore.unconfirmedAlarms.remove(uid)
+                dailyAlarmMessage = if (saved.value == value && saved.persisted && read == saved)
+                    "已保存 · 手表回读一致" else "回读与提交不一致，请核对手表闹钟"
+            } catch (error: RuntimeException) {
+                if (error is CancellationException) throw error
+                val rejection = (error as? D3DeviceError)?.code?.takeIf { !commitAcknowledged }
+                val rejected = rejection in listOf(1, 2, 3, 6, 11)
+                if (rejected) featureStore.unconfirmedAlarms.remove(uid)
+                dailyAlarmMessage = when {
+                    rejected && rejection == 11 -> {
+                        dailyAlarm = null
+                        val fresh = try { readDailyAlarm(uid) } catch (readError: RuntimeException) {
+                            if (readError is CancellationException) throw readError
+                            null
+                        }
+                        if (fresh != null) "手表设置已变化，请核对读回值后再保存"
+                        else "设置冲突，请先重新读取手表闹钟"
+                    }
+                    alarmPending -> "保存结果待确认，请先读取手表闹钟"
+                    else -> error.message ?: "闹钟保存失败"
+                }
             }
         }
     }

@@ -25,6 +25,9 @@ internal suspend fun checkOfflineD3Features() = coroutineScope {
     val store = D3FeatureStore()
     var settingsReply = initialSettings
     var writes = 0
+    var alarm = byteArrayOf(0, 1, 0, 0, 0, 7, 0, 8, 0, 0, 0)
+    var conflictAlarm = false
+    var failAlarmRead = false
     var failSettings = false
     var conflictSettings = false
     var extended = false
@@ -51,6 +54,7 @@ internal suspend fun checkOfflineD3Features() = coroutineScope {
                     this[1] = 1
                     this[7] = 128.toByte()
                     this[9] = 3
+                    this[10] = 4
                     this[20] = 7
                 }
                 4 -> settingsReply
@@ -88,6 +92,19 @@ internal suspend fun checkOfflineD3Features() = coroutineScope {
                             this[31] = 1
                         }
                         else -> error("Unexpected cursor")
+                    }
+                }
+                13 -> if (failAlarmRead) byteArrayOf(10) else alarm
+                14 -> {
+                    check(request.payload.size == 9 && request.payload.u8(0) == 1)
+                    check(request.payload.littleEndian(5, 4) == d3Alarm(alarm).generation)
+                    if (conflictAlarm) {
+                        alarm[7]++
+                        byteArrayOf(11)
+                    } else {
+                        alarm = byteArrayOf(0, 1, 1) + request.payload.copyOfRange(1, 5) +
+                            byteArrayOf((request.payload.u8(5) + 1).toByte(), 0, 0, 0)
+                        alarm
                     }
                 }
                 else -> error("Unexpected command")
@@ -145,6 +162,30 @@ internal suspend fun checkOfflineD3Features() = coroutineScope {
     watch.readHistory(D3HistoryFilter.ALL)
     finish()
     check(history.complete && history.records.map { it.id } == listOf(1L, 2L, 5L))
+    fun currentAlarm() = checkNotNull(watch.dailyAlarm)
+    watch.loadDailyAlarm()
+    finish()
+    val newAlarm = DailyWatchAlarm(false, 9, 30, 9)
+    watch.saveDailyAlarm(newAlarm.copy(enabled = true), currentAlarm())
+    finish()
+    check(watch.dailyAlarmMessage?.contains("手表时间无效") == true && commands.last().command == 2)
+    watch.saveDailyAlarm(newAlarm, currentAlarm())
+    finish()
+    check(currentAlarm().value == newAlarm && watch.dailyAlarmMessage?.startsWith("已保存") == true)
+    check(commands.takeLast(2).map { it.command } == listOf(14, 13))
+    conflictAlarm = true
+    watch.saveDailyAlarm(newAlarm.copy(hour = 10), currentAlarm())
+    finish()
+    check(currentAlarm().generation == 10L && watch.dailyAlarmMessage?.contains("设置已变化") == true)
+    conflictAlarm = false
+    failAlarmRead = true
+    watch.saveDailyAlarm(newAlarm.copy(hour = 11), currentAlarm())
+    finish()
+    check(watch.alarmPending && watch.dailyAlarmMessage?.contains("待确认") == true)
+    failAlarmRead = false
+    watch.loadDailyAlarm()
+    finish()
+    check(!watch.alarmPending && currentAlarm().value.hour == 11)
     val csv = StringWriter().also { exportD3HistoryCsv(history.device, history.records, it) }.toString()
     check(csv.contains("\"1\",\"1\",\"\",\"missing\"") && csv.contains("\"0\",\"steps\",\"PARTIAL\""))
 }

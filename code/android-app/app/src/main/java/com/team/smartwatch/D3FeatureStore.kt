@@ -13,6 +13,7 @@ internal class D3FeatureStore : ViewModel() {
     var otaFile by mutableStateOf<D3OtaSelection?>(null)
     var otaInstall by mutableStateOf<D3OtaInstall?>(null)
     var otaCheckpoint by mutableStateOf<D3OtaCheckpoint?>(null)
+    val unconfirmedAlarms = mutableStateMapOf<String, DailyWatchAlarm>()
     val unconfirmedSettings = mutableStateMapOf<String, D3ReminderValues>()
 }
 
