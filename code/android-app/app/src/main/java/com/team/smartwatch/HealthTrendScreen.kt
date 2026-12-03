@@ -87,6 +87,8 @@ internal fun HealthTrendScreen(
     }
 }
 
+internal fun healthHourLabel(hour: Long): String = beijingTime(hour * HEALTH_HOUR_MS, "HH:mm")
+
 @Composable
 internal fun LiveHealthTrendScreen(
     metric: HealthTrendMetric, hours: List<LiveHealthHour>, onBack: () -> Unit, modifier: Modifier,
@@ -96,19 +98,18 @@ internal fun LiveHealthTrendScreen(
     val min = minOf(metric.min, kotlin.math.floor(chart.filterNotNull().minOrNull() ?: metric.min.toDouble()).toInt())
     val max = maxOf(metric.max, kotlin.math.ceil(chart.filterNotNull().maxOrNull() ?: metric.max.toDouble()).toInt())
     fun show(value: Long) = if (metric == HealthTrendMetric.HEART_RATE) formatD3HeartRate(value) else formatD3Oxygen(value)
-    fun label(hour: Long) = beijingTime(hour * HEALTH_HOUR_MS).take(5)
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedButton(onClick = onBack) { Text("返回健康详情") }
         Text("${metric.title} · 24 小时真实记录", style = MaterialTheme.typography.headlineSmall)
         Text("北京时间 · 每小时保留首条有效读数")
         if (values.none { it != null }) Text("暂无真实记录。连接手表并取得有效读数后会出现在这里。")
-        TrendChart(metric, chart, min, max, listOf(label(hours.first().hour),
-            label(hours[hours.size / 2].hour), label(hours.last().hour)))
+        TrendChart(metric, chart, min, max, listOf(healthHourLabel(hours.first().hour),
+            healthHourLabel(hours[hours.size / 2].hour), healthHourLabel(hours.last().hour)))
         Text("折线断开处表示该时段无有效记录")
         for (i in hours.indices.reversed()) {
             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(label(hours[i].hour))
+                Text(healthHourLabel(hours[i].hour))
                 Text(values[i]?.let(::show) ?: "无记录")
             }
         }

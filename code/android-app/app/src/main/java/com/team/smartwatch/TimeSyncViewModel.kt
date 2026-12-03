@@ -19,8 +19,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal fun beijingTime(millis: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).apply {
+internal fun beijingTime(millis: Long): String = beijingTime(millis, "yyyy-MM-dd HH:mm:ss")
+
+internal fun beijingTime(millis: Long, pattern: String): String =
+    SimpleDateFormat(pattern, Locale.CHINA).apply {
         timeZone = TimeZone.getTimeZone("GMT+08:00")
     }.format(Date(millis))
 

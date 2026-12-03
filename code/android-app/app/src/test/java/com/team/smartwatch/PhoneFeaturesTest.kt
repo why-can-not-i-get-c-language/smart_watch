@@ -22,6 +22,14 @@ class PhoneFeaturesTest {
     }
 
     @Test
+    fun healthRecordsShowBeijingWholeHoursAcrossMidnight() {
+        assertEquals(listOf("23:00", "00:00", "01:00"), (15L..17L).map(::healthHourLabel))
+        val labels = healthHours(40L * HEALTH_HOUR_MS).map(::healthHourLabel)
+        assertEquals(24, labels.distinct().size)
+        assertTrue(labels.all { it.matches(Regex("[0-2][0-9]:00")) })
+    }
+
+    @Test
     fun healthHistoryHasExactlyTwentyFourLocalHourSlots() {
         assertEquals(24, healthHours(1_795_795_200_000L).count())
         assertEquals(healthHours(1_795_795_200_000L).last + 1, healthHours(1_795_798_800_000L).last)
