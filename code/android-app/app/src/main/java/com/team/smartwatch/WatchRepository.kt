@@ -94,10 +94,7 @@ internal class WatchRepository(private val session: WatchSession, private val ti
             (stepCount == null || stepCount >= 0)
     }
 
-    suspend fun sendWeather(weather: WatchWeather, nowUtcSeconds: Long) = request {
-        if (weather.validUntilUtcSeconds <= nowUtcSeconds || !weather.hasValidFields()) {
-            throw WatchRequestException(WatchError.INVALID_DATA, "天气已过期或字段无效")
-        }
+    suspend fun sendWeather(weather: WatchWeather) = request {
         val confirmed = syncWeather(weather)
         if (confirmed != weather) throw WatchRequestException(WatchError.READBACK_MISMATCH, "天气回执不一致")
         confirmed

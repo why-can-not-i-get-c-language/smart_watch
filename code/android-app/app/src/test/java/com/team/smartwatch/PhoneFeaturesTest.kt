@@ -19,7 +19,6 @@ class PhoneFeaturesTest {
         var reads = 0
         val fake = object : WatchOptionalPorts {
             override fun supportsDailyAlarm(services: D3Services) = true
-            override fun supportsWeather(services: D3Services) = false
             override suspend fun readDailyAlarm(): DailyWatchAlarm {
                 reads++
                 return accepted
@@ -27,7 +26,6 @@ class PhoneFeaturesTest {
             override suspend fun writeDailyAlarm(value: DailyWatchAlarm) {
                 if (value.enabled) accepted = value
             }
-            override suspend fun sendWeather(payload: ByteArray) = error("no weather capability")
         }
         assertEquals("06:05", changed.timeLabel)
         assertEquals(changed, fake.writeVerifiedAlarm(changed))
@@ -256,39 +254,58 @@ class PhoneFeaturesTest {
     }
 
     @Test
-    fun weatherDraftMatchesDocumentedBytesAndExpires() {
-        val observedAt = 1_795_754_700_000L
-        val reading = CurrentWeather(2, -3.2, 68, observedAt)
-        val weather = checkNotNull(reading.toWatchWeather(observedAt))
-        val fixture = byteArrayOf(0x02, 0xe0.toByte(), 0xff.toByte(), 0x44, 0xdc.toByte(), 0x18, 0x09, 0x6b)
-        assertEquals(WatchWeather(WatchWeatherIcon.CLOUDY, -32, 68, 1_795_758_300L), weather)
-        assertArrayEquals(fixture, weather.encodeDraftWeather())
-        assertEquals(weather, decodeDraftWeather(fixture))
-        assertNull(reading.toWatchWeather(observedAt + CURRENT_WEATHER_MAX_AGE_MS))
-        val beyond2038 = weather.copy(validUntilUtcSeconds = D3_MAX_UTC)
-        assertEquals(beyond2038, decodeDraftWeather(beyond2038.encodeDraftWeather()))
+    fun setWeatherUsesOfficialFieldsAndRemainingTtl() {
+        val observed = 1_795_754_700_000L
+        assertEquals(12, D3Command.SET_WEATHER.wire)
+        assertFalse(D3Services(0x1ff, 7).supports(D3Command.SET_WEATHER))
+        assertTrue(D3Services(0x3ff, 7).supports(D3Command.SET_WEATHER))
+        val reading = CurrentWeather(2, -3.2, 68, observed)
+        val weather = checkNotNull(reading.toWatchWeather(observed + 61_000L))
+        val expected = byteArrayOf(1, 1, 0xe0.toByte(), 0xff.toByte(), 58, 0, 0, 0)
+        assertEquals(WatchWeather(WatchWeatherCondition.PARTLY_CLEAR, -32, 58), weather)
+        assertArrayEquals(expected, weather.encodeWeather())
+        assertEquals(weather, decodeWeather(expected))
+        assertNull(reading.toWatchWeather(observed + CURRENT_WEATHER_MAX_AGE_MS - 59_999L))
+        assertNull(reading.copy(temperature = 60.01).toWatchWeather(observed))
+        assertEquals(WatchWeatherCondition.OTHER, reading.copy(weatherCode = -1).toWatchWeather(observed)?.condition)
+        assertEquals(WatchWeatherCondition.THUNDER, WatchWeatherCondition.fromWeatherCode(99))
     }
 
     @Test
-    fun weatherDraftRejectsBadLengthAndFields() {
-        val valid = WatchWeather(WatchWeatherIcon.CLEAR, 200, 100, 1_795_758_300L).encodeDraftWeather()
-        assertThrows(IllegalArgumentException::class.java) { decodeDraftWeather(valid.copyOf(7)) }
-        assertThrows(IllegalArgumentException::class.java) {
-            decodeDraftWeather(valid.copyOf().apply { this[0] = 8 })
-        }
-        assertThrows(IllegalArgumentException::class.java) {
-            decodeDraftWeather(valid.copyOf().apply { this[3] = 101 })
-        }
+    fun weatherRetriesTheIdenticalFrameWhenAckIsMissing() = runBlocking {
+        val writes = mutableListOf<ByteArray>()
+        lateinit var client: D3Client
+        client = D3Client(write = { raw ->
+            D3FrameReader().feed(raw, 0) { request ->
+                if (request.command == D3Command.INFO.wire) {
+                    client.receive(request.copy(response = true, payload = byteArrayOf(0)).encode())
+                } else {
+                    writes += raw
+                    if (writes.size == 2) client.receive(request.copy(response = true, payload = byteArrayOf(0)).encode())
+                }
+            }
+            true
+        }, clock = { D3Timestamp(1, 1_795_754_700_000L) }, responseTimeoutMs = 10L)
+        client.newSession()
+        client.request(D3Command.INFO)
+        val payload = WatchWeather(WatchWeatherCondition.RAIN, -10, 20).encodeWeather()
+        checkWeatherReply(client.request(D3Command.SET_WEATHER, attempts = 2) { payload }.payload)
+        assertEquals(2, writes.size)
+        assertArrayEquals(writes[0], writes[1])
     }
 
     @Test
-    fun weatherRepositoryRejectsMismatchedReceipt() = runBlocking {
-        val otherWatch = object : WatchSession by OfflineWatchSession() {
-            override suspend fun syncWeather(weather: WatchWeather) = weather.copy(humidityPercent = 1)
+    fun weatherRejectsMalformedFieldsAndRequiresStatusOnlyAck() {
+        val valid = WatchWeather(WatchWeatherCondition.CLEAR, 200, 30).encodeWeather()
+        assertThrows(IllegalArgumentException::class.java) { decodeWeather(valid.copyOf(7)) }
+        for ((offset, value) in listOf(0 to 2, 1 to 9, 4 to 0, 6 to 1)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                decodeWeather(valid.copyOf().apply { this[offset] = value.toByte() })
+            }
         }
-        val weather = WatchWeather(WatchWeatherIcon.CLOUDY, -32, 68, 1_795_758_300L)
-        val result = runCatching { WatchRepository(otherWatch).sendWeather(weather, 1_795_754_700L) }
-        assertEquals(WatchError.READBACK_MISMATCH, (result.exceptionOrNull() as? WatchRequestException)?.reason)
+        checkWeatherReply(byteArrayOf(0))
+        assertThrows(IllegalArgumentException::class.java) { checkWeatherReply(byteArrayOf(0, 0)) }
+        assertThrows(D3DeviceError::class.java) { checkWeatherReply(byteArrayOf(3)) }
     }
 
     @Test

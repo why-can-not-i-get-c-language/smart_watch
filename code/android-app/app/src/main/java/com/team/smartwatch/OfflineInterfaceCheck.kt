@@ -56,11 +56,10 @@ internal suspend fun checkOfflineInterfaces(report: (String) -> Unit) {
         val observed = 1_795_754_700L
         val weather = checkNotNull(CurrentWeather(2, -3.2, 68, observed * 1_000L)
             .toWatchWeather(observed * 1_000L))
-        val example = byteArrayOf(0x02, 0xe0.toByte(), 0xff.toByte(), 0x44, 0xdc.toByte(), 0x18, 0x09, 0x6b)
-        check(weather.encodeDraftWeather().contentEquals(example))
-        check(repository.sendWeather(weather, observed) == weather)
-        expectError(WatchError.INVALID_DATA) { repository.sendWeather(weather, weather.validUntilUtcSeconds) }
-        report("F20 天气报文草案离线通过 · 多云、负温度与湿度 · 拦截过期")
+        val example = byteArrayOf(1, 1, 0xe0.toByte(), 0xff.toByte(), 60, 0, 0, 0)
+        check(weather.encodeWeather().contentEquals(example))
+        check(repository.sendWeather(weather) == weather)
+        report("SetWeather(0C) 载荷离线通过 · 多云、负温度与 TTL")
 
         val events = repository.safetyEvents.toList()
         check(events.map { it.stage } ==

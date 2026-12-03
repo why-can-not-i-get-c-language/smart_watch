@@ -87,6 +87,16 @@ class MainActivity : ComponentActivity() {
                 var clockTick by remember { mutableStateOf(ClockSample.now()) }
                 var trend by rememberSaveable { mutableStateOf<HealthTrendMetric?>(null) }
                 val homeState = rememberSaveableStateHolder()
+                val weatherWatch = ble.d3Watch
+                val weatherSource = forecast.forecast?.current
+                LaunchedEffect(weatherWatch, weatherSource) {
+                    if (weatherWatch == null || weatherSource == null) return@LaunchedEffect
+                    while (true) {
+                        weatherWatch.sendCurrentWeather(weatherSource)
+                        delay(700L)
+                    }
+                }
+
                 val scenario = scenarios[index]
                 val original = scenario.source.read()
                 val returnHome = {

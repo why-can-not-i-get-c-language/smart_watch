@@ -57,6 +57,7 @@ internal data class D3Services(val featureBits: Long, val historyPageLimit: Int)
         D3Command.GET_SAFETY_EVENTS -> featureBits and 8L != 0L
         D3Command.ACK_SAFETY_EVENT -> featureBits and 16L != 0L
         D3Command.CANCEL_SAFETY_EVENT -> featureBits and 32L != 0L
+        D3Command.SET_WEATHER -> featureBits and (1L shl 9) != 0L
         D3Command.OTA_QUERY -> featureBits and 64L != 0L
         else -> error("未知扩展查询")
     }

@@ -54,14 +54,17 @@ internal class D3Watch(
     private var initialized = false
     private var unconfirmed = unconfirmedBeforeConnect
     private var rawUsed = false
-    private var servicesProbed = false
+    private var servicesProbed by mutableStateOf(false)
     private var services by mutableStateOf<D3Services?>(null)
     val canReadDailyAlarm get() = identity != null && services?.let { optionalPorts?.supportsDailyAlarm(it) } == true
-    val canSendWeather get() = identity != null && services?.let { optionalPorts?.supportsWeather(it) } == true
+    val weatherCapabilityKnown get() = identity != null && servicesProbed
+    val canSendWeather get() = identity != null && services?.supports(D3Command.SET_WEATHER) == true
     var dailyAlarm by mutableStateOf<DailyWatchAlarm?>(null)
         private set
     var dailyAlarmMessage by mutableStateOf<String?>(null)
         private set
+    private var weatherAttempted by mutableStateOf<CurrentWeather?>(null)
+    private var weatherAcknowledgedUntil by mutableStateOf<Long?>(null)
     var weatherSyncMessage by mutableStateOf<String?>(null)
         private set
     var health by mutableStateOf<D3Health?>(null)
@@ -177,6 +180,9 @@ internal class D3Watch(
         servicesProbed = false
         services = null
         client.newSession()
+        weatherAttempted = null
+        weatherAcknowledgedUntil = null
+        weatherSyncMessage = null
         message = "正在读取设备信息"
         val reply = client.request(D3Command.INFO)
         identity = d3Identity(reply.payload)
@@ -402,6 +408,21 @@ internal class D3Watch(
         decode: (ByteArray) -> T,
     ): T = decode(readExtensionReply(uid, command, payload).payload)
 
+    private suspend fun prepareExtensionServices(uid: String) {
+        prepareExtension(uid)
+        if (!servicesProbed) {
+            services = try {
+                d3Services(client.request(D3Command.GET_SERVICES).payload)
+            } catch (error: D3DeviceError) {
+                if (error.code != 3) throw error
+                null
+            }
+            servicesProbed = true
+            // GetServices may have consumed the last sequence of this session.
+            prepareExtension(uid)
+        }
+    }
+
     private suspend fun readExtensionReply(
         uid: String,
         command: D3Command,
@@ -409,18 +430,7 @@ internal class D3Watch(
         attempts: Int = 3,
     ): D3Reply = withTimeoutOrNull(20_000L) {
         suspend fun read(): D3Reply {
-            prepareExtension(uid)
-            if (!servicesProbed) {
-                services = try {
-                    d3Services(client.request(D3Command.GET_SERVICES).payload)
-                } catch (error: D3DeviceError) {
-                    if (error.code != 3) throw error
-                    null
-                }
-                servicesProbed = true
-                // GetServices may have consumed the last sequence of this session.
-                prepareExtension(uid)
-            }
+            prepareExtensionServices(uid)
             if (services?.supports(command) == false) throw D3DeviceError(3)
             return client.request(command, attempts = attempts) { payload() }.also { it.payload.checkReply() }
         }
@@ -457,28 +467,42 @@ internal class D3Watch(
         }
     }
 
+    fun weatherStatus(now: Long): String? = when {
+        weatherAcknowledgedUntil?.let { now >= it } == true -> "手表天气数据已过期"
+        else -> weatherSyncMessage
+    }
+
+    fun maySendWeather(weather: CurrentWeather) = canSendWeather && weatherAttempted != weather
+
     fun sendCurrentWeather(weather: CurrentWeather) {
         val uid = identity?.uid ?: return
-        val port = optionalPorts ?: return
-        if (!canSendWeather) return
-        perform(keepSnapshotOnFailure = true) {
-            weatherSyncMessage = "正在核对手表时间"
+        if (!canRefresh || weatherAttempted == weather || servicesProbed && !canSendWeather) return
+        // Leave time for same-frame retries so a received TTL stays within source freshness.
+        if (weather.toWatchWeather(System.currentTimeMillis() + 9_000L) == null) return
+        perform(keepSnapshotOnFailure = true, passive = true) {
             try {
-                prepareExtension(uid)
-                val (reply, status) = queryStatus(keepSnapshot = true)
-                check(identity?.uid == uid) { "手表身份已变化" }
-                val utc = status.time.value
-                check(utc != null && kotlin.math.abs(utc - reply.received.unixMs / 1000L) <= 2L) {
-                    "请先校准手表时间"
-                }
-                val payload = weather.toWatchWeather(System.currentTimeMillis())
-                    ?: error("当前天气已过期，请刷新")
+                prepareExtensionServices(uid)
+                if (!canSendWeather) return@perform
+                val now = System.currentTimeMillis()
+                val payload = weather.toWatchWeather(now + 9_000L) ?: return@perform
+                weatherAttempted = weather
+                weatherAcknowledgedUntil = null
                 weatherSyncMessage = "正在同步到手表"
-                port.sendWeather(payload.encodeDraftWeather())
+                val confirmed = withTimeoutOrNull(9_000L) {
+                    // D3Client reuses the original sequence and encoded frame for its retries.
+                    checkWeatherReply(client.request(D3Command.SET_WEATHER, attempts = 2) { payload.encodeWeather() }.payload)
+                    true
+                }
+                if (confirmed != true) throw D3ResponseTimeout()
+                weatherAcknowledgedUntil = now + payload.ttlMinutes * 60_000L
                 weatherSyncMessage = "已同步到手表"
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                weatherSyncMessage = error.message ?: "天气同步结果待确认"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RuntimeException) {
+                if (error is D3DeviceError && error.code == 4) identity = null
+                weatherSyncMessage = if (error is D3ResponseTimeout || error is D3WriteFailed)
+                    "同步结果待确认 · 重连后重新同步"
+                    else "同步失败 · ${error.message ?: "应答异常"}"
             }
         }
     }

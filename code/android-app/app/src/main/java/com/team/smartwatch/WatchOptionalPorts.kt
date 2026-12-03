@@ -8,10 +8,8 @@ internal data class DailyWatchAlarm(val enabled: Boolean, val hour: Int, val min
 /** Bound to one D3 session once the firmware command and capability contract is confirmed. */
 internal interface WatchOptionalPorts {
     fun supportsDailyAlarm(services: D3Services): Boolean
-    fun supportsWeather(services: D3Services): Boolean
     suspend fun readDailyAlarm(): DailyWatchAlarm
     suspend fun writeDailyAlarm(value: DailyWatchAlarm)
-    suspend fun sendWeather(payload: ByteArray)
 }
 
 internal suspend fun WatchOptionalPorts.writeVerifiedAlarm(value: DailyWatchAlarm): DailyWatchAlarm {

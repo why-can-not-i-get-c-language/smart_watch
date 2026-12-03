@@ -362,12 +362,14 @@ internal fun PhoneWeatherScreen(model: PhoneWeatherViewModel, now: Long, onBack:
             Text("旧预报已过期，请刷新")
         }
         val current = forecast?.current?.takeIf { it.toWatchWeather(now) != null }
-        OutlinedButton(enabled = watch?.canSendWeather == true && watch.canInteract && current != null,
+        OutlinedButton(enabled = current != null && watch?.maySendWeather(current) == true && watch.canInteract,
             onClick = { current?.let { watch?.sendCurrentWeather(it) } }) { Text("同步到手表") }
         Text(when {
             watch?.identity == null -> "连接手表后可检查天气同步能力"
-            !watch.canSendWeather -> "天气同步待手表端接口接入"
-            else -> watch.weatherSyncMessage ?: "校时后可同步当前天气"
+            !watch.weatherCapabilityKnown -> "等待确认手表天气同步能力"
+            !watch.canSendWeather -> "当前手表固件不支持天气同步"
+            current == null -> "当前天气已过期或暂无有效数据，请刷新"
+            else -> watch.weatherStatus(now) ?: "等待同步"
         }, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = {
             try {
