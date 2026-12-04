@@ -542,7 +542,7 @@ internal class D3Watch(
                 }
                 if (confirmed != true) throw D3ResponseTimeout()
                 weatherAcknowledgedUntil = now + payload.ttlMinutes * 60_000L
-                weatherSyncMessage = "已同步到手表"
+                weatherSyncMessage = "已同步到手表 · 手表已收到天气"
             } catch (error: CancellationException) {
                 throw error
             } catch (error: RuntimeException) {
