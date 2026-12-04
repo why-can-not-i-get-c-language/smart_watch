@@ -24,7 +24,7 @@ import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.delay
 
 private enum class BleEntryAction { BROWSE, CONNECT_FAVORITE, SCAN }
-private enum class PhonePage { HISTORY, WEATHER, CONTACTS, HEALTH, SAFETY, ALARMS, REMINDERS }
+private enum class PhonePage { HISTORY, WEATHER, CONTACTS, HEALTH, SAFETY, REMINDERS }
 
 class MainActivity : ComponentActivity() {
     private var liveSosNotificationOpen by mutableIntStateOf(0)
@@ -184,8 +184,6 @@ class MainActivity : ComponentActivity() {
                             { openBle(BleEntryAction.CONNECT_FAVORITE) }, returnHome,
                             Modifier.padding(padding), fromHome = true,
                         )
-                    } else if (phonePage == PhonePage.ALARMS) {
-                        WatchAlarmListScreen(ble.d3Watch, returnHome, Modifier.padding(padding))
                     } else if (phonePage == PhonePage.SAFETY) {
                         D3SafetyScreen(ble.d3Watch, lifecycle, fallSos.contacts,
                             { fallSos.resetContactDraft(); phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding),
@@ -197,7 +195,6 @@ class MainActivity : ComponentActivity() {
                                 deviceReady = ble.d3Watch?.identity != null,
                                 onConnection = { openBle(BleEntryAction.CONNECT_FAVORITE) },
                                 onFavorites = { openBle(BleEntryAction.BROWSE) },
-                                onAlarms = { phonePage = PhonePage.ALARMS },
                                 onReminders = { phonePage = PhonePage.REMINDERS },
                                 weather = {
                                     HomeWeatherCard(forecast, clockTick.utcMillis, lifecycle) {
@@ -256,7 +253,6 @@ class MainActivity : ComponentActivity() {
                             model = reminder,
                             connection = current.connection,
                             onBack = { showReminder = false },
-                            onConnection = { showConnection = true },
                             modifier = Modifier.padding(padding),
                         )
                     } else if (showTimeSync) {

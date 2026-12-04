@@ -57,6 +57,10 @@ internal fun D3ReminderScreen(
     LaunchedEffect(watch) {
         if (watch != null && watch.awaitFeatureReady()) watch.loadReminderSettings()
     }
+    val alarmSupported = watch?.canReadDailyAlarm == true
+    LaunchedEffect(watch, alarmSupported) {
+        if (alarmSupported && watch != null && watch.awaitFeatureReady()) watch.loadDailyAlarm()
+    }
     val settings = watch?.reminderSettings
     val shown = draft ?: settings?.values
     val available = linking && watch?.canInteract == true && watch.settingsSupported != false
@@ -68,16 +72,14 @@ internal fun D3ReminderScreen(
             Text("手表已断开")
             OutlinedButton(onClick = onReconnect) { Text(if (fromHome) "连接手表" else "重新连接") }
         }
+        Text("低活动提醒", style = MaterialTheme.typography.titleMedium)
+        Text("达到设定时长仍未检测到新步数时，手表振动提醒。")
         Text(watch?.settingsMessage ?: "等待手表连接")
         OutlinedButton(enabled = available, onClick = {
             draft = null
             watch?.loadReminderSettings()
         }) { Text("读取手表设置") }
         if (settings != null && shown != null && watch?.settingsSupported != false) {
-            Text("一次性提醒延时", style = MaterialTheme.typography.titleMedium)
-            StepSetting(shown.delaySeconds, settings.delay, "秒", available) { draft = shown.copy(delaySeconds = it) }
-            Text("保存延时后，可以在手表上启动一次提醒。")
-            Text("低运动提醒", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = shown.activityEnabled, enabled = available, onCheckedChange = {
                     draft = shown.copy(activityEnabled = it)
@@ -85,9 +87,12 @@ internal fun D3ReminderScreen(
                 Text(if (shown.activityEnabled) "已开启" else "已关闭")
             }
             StepSetting(shown.activityMinutes, settings.activity, "分钟", available) { draft = shown.copy(activityMinutes = it) }
+            Text("一次性提醒延时", style = MaterialTheme.typography.titleMedium)
+            StepSetting(shown.delaySeconds, settings.delay, "秒", available) { draft = shown.copy(delaySeconds = it) }
+            Text("保存延时后，可以在手表上启动一次提醒。")
             val current = settings.values
             val enabled = if (current.activityEnabled) "开" else "关"
-            Text("手表读回：${current.delaySeconds} 秒 · 低运动 ${current.activityMinutes} 分钟 · $enabled")
+            Text("手表读回：${current.delaySeconds} 秒 · 低活动 ${current.activityMinutes} 分钟 · $enabled")
             if (settings.persistedFlags != 3) Text("手表仍有设置未持久化")
             Button(
                 enabled = available && watch?.settingsConfirmationRequired == false && (shown != current || settings.persistedFlags != 3) &&
@@ -95,7 +100,20 @@ internal fun D3ReminderScreen(
                 onClick = { watch?.saveReminderSettings(shown) },
             ) { Text("保存到手表") }
         }
-        DailyWatchAlarmPanel(watch)
+        val oldAlarm = watch?.dailyAlarm
+        if (watch != null && oldAlarm?.value?.enabled == true) {
+            Text("手表上还有一条旧闹钟 · ${oldAlarm.value.timeLabel}")
+            if (watch.alarmPending) {
+                OutlinedButton(enabled = watch.canInteract, onClick = watch::loadDailyAlarm) {
+                    Text("核对旧闹钟状态")
+                }
+            } else {
+                OutlinedButton(enabled = alarmSupported && watch.canInteract, onClick = {
+                    watch.saveDailyAlarm(oldAlarm.value.copy(enabled = false), oldAlarm)
+                }) { Text("关闭手表旧闹钟") }
+            }
+            watch.dailyAlarmMessage?.let { Text(it) }
+        }
     }
 }
 
