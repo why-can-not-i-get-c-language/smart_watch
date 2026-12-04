@@ -32,6 +32,7 @@ internal fun LiveHomeScreen(
     onConnection: () -> Unit,
     onFavorites: () -> Unit,
     onAlarms: () -> Unit,
+    onReminders: () -> Unit,
     weather: @Composable () -> Unit,
     onEmergencyContacts: (() -> Unit)?,
     onDemo: (() -> Unit)?,
@@ -51,6 +52,7 @@ internal fun LiveHomeScreen(
                 }
                 OutlinedButton(onClick = onFavorites) { Text("蓝牙收藏") }
                 OutlinedButton(onClick = onAlarms) { Text("星期闹钟") }
+                OutlinedButton(onClick = onReminders) { Text("提醒设置") }
                 if (onEmergencyContacts != null) {
                     OutlinedButton(onClick = onEmergencyContacts) { Text("紧急联系人") }
                 }

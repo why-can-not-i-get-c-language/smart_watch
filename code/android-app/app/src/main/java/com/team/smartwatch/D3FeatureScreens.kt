@@ -45,7 +45,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal enum class D3DetailPage { SETTINGS, HISTORY, HEALTH, OTA }
 
 @Composable
-internal fun D3ReminderScreen(watch: D3Watch?, linking: Boolean, onReconnect: () -> Unit, onBack: () -> Unit, modifier: Modifier) {
+internal fun D3ReminderScreen(
+    watch: D3Watch?,
+    linking: Boolean,
+    onReconnect: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier,
+    fromHome: Boolean = false,
+) {
     var draft by remember(watch) { mutableStateOf<D3ReminderValues?>(null) }
     LaunchedEffect(watch) {
         if (watch != null && watch.awaitFeatureReady()) watch.loadReminderSettings()
@@ -55,11 +62,11 @@ internal fun D3ReminderScreen(watch: D3Watch?, linking: Boolean, onReconnect: ()
     val available = linking && watch?.canInteract == true && watch.settingsSupported != false
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedButton(onClick = onBack) { Text("返回设备详情") }
+        OutlinedButton(onClick = onBack) { Text(if (fromHome) "返回首页" else "返回设备详情") }
         Text("提醒设置", style = MaterialTheme.typography.headlineSmall)
         if (!linking) {
             Text("手表已断开")
-            OutlinedButton(onClick = onReconnect) { Text("重新连接") }
+            OutlinedButton(onClick = onReconnect) { Text(if (fromHome) "连接手表" else "重新连接") }
         }
         Text(watch?.settingsMessage ?: "等待手表连接")
         OutlinedButton(enabled = available, onClick = {
