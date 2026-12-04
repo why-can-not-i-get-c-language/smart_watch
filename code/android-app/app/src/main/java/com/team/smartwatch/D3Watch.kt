@@ -55,6 +55,7 @@ internal class D3Watch(
     private var rawUsed = false
     private var servicesProbed by mutableStateOf(false)
     private var services by mutableStateOf<D3Services?>(null)
+    val alarmCapabilityKnown get() = identity != null && servicesProbed
     val canReadDailyAlarm get() = identity != null && services?.supports(D3Command.GET_ALARM) == true
     val alarmPending get() = identity?.uid?.let { featureStore.unconfirmedAlarms.containsKey(it) } == true
     val weatherCapabilityKnown get() = identity != null && servicesProbed
@@ -451,7 +452,7 @@ internal class D3Watch(
 
     fun loadDailyAlarm() {
         val uid = identity?.uid ?: return
-        if (!canReadDailyAlarm) return
+        if (alarmCapabilityKnown && !canReadDailyAlarm) return
         perform(keepSnapshotOnFailure = true) {
             dailyAlarmMessage = "正在读取手表闹钟"
             try {

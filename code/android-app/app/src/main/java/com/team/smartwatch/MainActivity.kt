@@ -24,7 +24,7 @@ import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.delay
 
 private enum class BleEntryAction { BROWSE, CONNECT_FAVORITE, SCAN }
-private enum class PhonePage { HISTORY, WEATHER, CONTACTS, HEALTH, SAFETY }
+private enum class PhonePage { HISTORY, WEATHER, CONTACTS, HEALTH, SAFETY, ALARMS }
 
 class MainActivity : ComponentActivity() {
     private var liveSosNotificationOpen by mutableIntStateOf(0)
@@ -178,6 +178,8 @@ class MainActivity : ComponentActivity() {
                     } else if (phonePage == PhonePage.HEALTH) {
                         D3HealthScreen(ble.d3Watch, lifecycle, returnHome, Modifier.padding(padding),
                             onConnect = { openBle(BleEntryAction.CONNECT_FAVORITE) })
+                    } else if (phonePage == PhonePage.ALARMS) {
+                        WatchAlarmListScreen(ble.d3Watch, returnHome, Modifier.padding(padding))
                     } else if (phonePage == PhonePage.SAFETY) {
                         D3SafetyScreen(ble.d3Watch, lifecycle, fallSos.contacts,
                             { fallSos.resetContactDraft(); phonePage = PhonePage.CONTACTS }, returnHome, Modifier.padding(padding),
@@ -189,6 +191,7 @@ class MainActivity : ComponentActivity() {
                                 deviceReady = ble.d3Watch?.identity != null,
                                 onConnection = { openBle(BleEntryAction.CONNECT_FAVORITE) },
                                 onFavorites = { openBle(BleEntryAction.BROWSE) },
+                                onAlarms = { phonePage = PhonePage.ALARMS },
                                 weather = {
                                     HomeWeatherCard(forecast, clockTick.utcMillis, lifecycle) {
                                         phonePage = PhonePage.WEATHER
