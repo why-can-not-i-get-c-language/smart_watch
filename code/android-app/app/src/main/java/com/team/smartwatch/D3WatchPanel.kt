@@ -51,7 +51,15 @@ internal fun D3WatchPanel(watch: D3Watch) {
             Button(enabled = watch.canSetTime, onClick = watch::calibrate) { Text("用手机当前时间校时") }
             if (watch.diagnostics != null) watch.timeAcknowledged?.let { Text("设备应答的读回时间 ${formatD3Time(it)}") }
             watch.timeResult?.let { Text(it) }
-            watch.diagnostics?.let { D3DiagnosticsPanel(watch.canSetTime, it) }
+            watch.diagnostics?.let {
+                OutlinedButton(
+                    enabled = watch.canInteract && watch.identity != null && !watch.hasSafetyAttention,
+                    onClick = watch::testStopRecovery,
+                ) { Text("测试 STOP 唤醒") }
+                Text("仅限台架。保持蓝牙连接，测试期间暂停自动查询约 35 秒。",
+                    style = MaterialTheme.typography.bodySmall)
+                D3DiagnosticsPanel(watch.canSetTime, it)
+            }
         }
     }
 }

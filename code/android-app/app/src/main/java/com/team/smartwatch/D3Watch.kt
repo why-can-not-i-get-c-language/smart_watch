@@ -159,6 +159,23 @@ internal class D3Watch(
         queryStatus()
     }
 
+    fun testStopRecovery() {
+        val watchUid = identity?.uid ?: return
+        if (diagnostics == null || !connected || hasSafetyAttention) return
+        perform(keepSnapshotOnFailure = true) {
+            check(identity?.uid == watchUid && !hasSafetyAttention) { "请确认手表连接且无活动 SOS" }
+            message = "STOP 测试 · 保持连接，等待 35 秒"
+            client.trace("STOP 测试 · 开始通信静默 35 秒")
+            // Busy holds the shared request lane so status, SOS and weather polling cannot wake the UART.
+            delay(35_000L)
+            check(identity?.uid == watchUid && !client.needsIdentity) { "连接已变化，请重新开始 STOP 测试" }
+            client.trace("STOP 测试 · 静默结束，发送只读状态请求")
+            val (reply, _) = queryStatus(keepSnapshot = true)
+            message = if (reply.retransmitted) "STOP 测试 · 重发后读到状态" else "STOP 测试 · 首发读到状态"
+            client.trace(message)
+        }
+    }
+
     fun autoRefresh() {
         val canReadStatus = identity?.supports(D3Command.STATUS) ?: (snapshot != null)
         if (rawUsed || unconfirmed || !canReadStatus) return
