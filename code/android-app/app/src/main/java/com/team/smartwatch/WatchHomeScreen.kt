@@ -29,7 +29,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,24 +45,6 @@ import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
-
-internal val WatchOverviewColors = darkColorScheme(
-    primary = Color(0xFFB8F46E),
-    onPrimary = Color(0xFF213708),
-    primaryContainer = Color(0xFF243420),
-    onPrimaryContainer = Color(0xFFF3F6FA),
-    secondary = Color(0xFFA6D9FF),
-    tertiary = Color(0xFFFFC278),
-    background = Color(0xFF0E1319),
-    onBackground = Color(0xFFF3F6FA),
-    surface = Color(0xFF19232D),
-    surfaceContainer = Color(0xFF19232D),
-    surfaceContainerHighest = Color(0xFF22303D),
-    onSurface = Color(0xFFF3F6FA),
-    onSurfaceVariant = Color(0xFFAEBCCB),
-    outline = Color(0xFF94A5B7),
-    outlineVariant = Color(0xFF344454),
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -84,52 +65,50 @@ internal fun WatchHomeScreen(
     onExitDemo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    MaterialTheme(colorScheme = WatchOverviewColors) {
-        val colors = MaterialTheme.colorScheme
-        Surface(modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("功能演示", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                OutlinedButton(onClick = onExitDemo) { Text("退出演示") }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onHistory) { Text("历史与导出") }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(state.source, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-                    TextButton(onClick = onSimulatedConnection) { Text("模拟连接") }
-                }
-                ConnectionSummary(state)
-                StepOverview(state.steps)
-                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HealthReadingCard(
-                        HealthTrendMetric.HEART_RATE, state.heartRate, Color(0xFFFFA9BC),
-                        Modifier.weight(1f).fillMaxHeight(),
-                        onClick = { onTrend(HealthTrendMetric.HEART_RATE) },
-                    )
-                    HealthReadingCard(
-                        HealthTrendMetric.OXYGEN, state.oxygen, colors.secondary,
-                        Modifier.weight(1f).fillMaxHeight(),
-                        onClick = { onTrend(HealthTrendMetric.OXYGEN) },
-                    )
-                }
-                DeviceOverview(state.battery, state.watchTime)
-                if (lowActivityReminder) LowActivityAlert()
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onTimeSync) { Text("时间校准") }
-                    OutlinedButton(onClick = onReminder) { Text("手表提醒") }
-                    OutlinedButton(onClick = onLowActivity) { Text("低运动提醒") }
-                    OutlinedButton(onClick = onFallSos) { Text("跌倒 SOS") }
-                }
-                ScenarioSelector(scenarios, selectedScenario, onScenario)
-                StepHistoryCard(state.steps)
-                WeatherCard(state.connection, connectionRevision)
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("功能演示", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = onExitDemo) { Text("退出演示") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onHistory) { Text("历史与导出") }
             }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(state.source, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = onSimulatedConnection) { Text("模拟连接") }
+            }
+            ConnectionSummary(state)
+            StepOverview(state.steps)
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HealthReadingCard(
+                    HealthTrendMetric.HEART_RATE, state.heartRate, HealthTrendMetric.HEART_RATE.accent(),
+                    Modifier.weight(1f).fillMaxHeight(),
+                    onClick = { onTrend(HealthTrendMetric.HEART_RATE) },
+                )
+                HealthReadingCard(
+                    HealthTrendMetric.OXYGEN, state.oxygen, colors.secondary,
+                    Modifier.weight(1f).fillMaxHeight(),
+                    onClick = { onTrend(HealthTrendMetric.OXYGEN) },
+                )
+            }
+            DeviceOverview(state.battery, state.watchTime)
+            if (lowActivityReminder) LowActivityAlert()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onTimeSync) { Text("时间校准") }
+                OutlinedButton(onClick = onReminder) { Text("手表提醒") }
+                OutlinedButton(onClick = onLowActivity) { Text("低运动提醒") }
+                OutlinedButton(onClick = onFallSos) { Text("跌倒 SOS") }
+            }
+            ScenarioSelector(scenarios, selectedScenario, onScenario)
+            StepHistoryCard(state.steps)
+            WeatherCard(state.connection, connectionRevision)
         }
     }
 }

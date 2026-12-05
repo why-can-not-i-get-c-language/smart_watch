@@ -4,12 +4,9 @@ import android.content.Intent
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,12 +43,8 @@ class MainActivity : ComponentActivity() {
         val ble = BleIntegration(this)
         if (savedInstanceState == null && SosNotification.isLiveOpen(intent)) liveSosNotificationOpen++
         if (savedInstanceState == null && intent.action == SosNotification.OPEN_SOS) sosNotificationOpen++
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
         setContent {
-            MaterialTheme(colorScheme = WatchOverviewColors) {
+            WatchAppTheme(this) { darkTheme, onToggleTheme ->
                 val demoAvailable = BuildConfig.D3_FAULT_INJECTION
                 var showDemo by rememberSaveable { mutableStateOf(false) }
                 val demoMode = demoAvailable && showDemo
@@ -165,7 +158,7 @@ class MainActivity : ComponentActivity() {
                             BleEntryAction.SCAN -> ble.rescan()
                         }
                     }
-                    return@MaterialTheme
+                    return@WatchAppTheme
                 }
                 Scaffold { padding ->
                     val metric = trend
@@ -192,6 +185,8 @@ class MainActivity : ComponentActivity() {
                     } else if (!demoMode) {
                         homeState.SaveableStateProvider("liveHome") {
                             LiveHomeScreen(
+                                darkTheme = darkTheme,
+                                onToggleTheme = onToggleTheme,
                                 deviceReady = ble.d3Watch?.identity != null,
                                 onConnection = { openBle(BleEntryAction.CONNECT_FAVORITE) },
                                 onFavorites = { openBle(BleEntryAction.BROWSE) },

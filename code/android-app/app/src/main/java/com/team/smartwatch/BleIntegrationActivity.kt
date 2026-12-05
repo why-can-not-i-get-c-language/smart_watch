@@ -88,7 +88,7 @@ class BleIntegrationActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val integration = BleIntegration(this)
-        setContent { MaterialTheme(colorScheme = WatchOverviewColors) { integration.Screen() } }
+        setContent { WatchAppTheme(this) { _, _ -> integration.Screen() } }
     }
 }
 

@@ -30,17 +30,22 @@ internal enum class HealthTrendMetric(
     val unit: String,
     val min: Int,
     val max: Int,
-    val accent: Color,
     val samples: List<Int?>,
 ) {
     HEART_RATE(
-        "心率", "bpm", 50, 110, Color(0xFFFFA9BC),
+        "心率", "bpm", 50, 110,
         listOf(68, 74, 89, 82, null, 73, 66, 62, 58, null, 65, 78, 72),
     ),
     OXYGEN(
-        "血氧估算", "%", 90, 100, Color(0xFFA6D9FF),
+        "血氧估算", "%", 90, 100,
         listOf(97, 98, 97, 96, null, 97, 96, 95, 96, null, 97, 98, 97),
     );
+
+    @Composable
+    fun accent(): Color = when (this) {
+        HEART_RATE -> MaterialTheme.colorScheme.error
+        OXYGEN -> MaterialTheme.colorScheme.secondary
+    }
 
     fun format(value: Int): String = if (unit == "%") "$value%" else "$value $unit"
 }
@@ -67,7 +72,7 @@ internal fun HealthTrendScreen(
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("最新示例记录", style = typography.labelLarge, color = colors.onSurfaceVariant)
-                Text(latest?.let(metric::format) ?: "无记录", color = metric.accent, style = typography.headlineMedium)
+                Text(latest?.let(metric::format) ?: "无记录", color = metric.accent(), style = typography.headlineMedium)
                 TrendChart(metric, metric.samples.map { it?.toDouble() }, metric.min, metric.max,
                     listOf("09:30", "21:30", "次日 09:30"))
                 Text("折线断开处表示无记录", style = typography.bodySmall, color = colors.onSurfaceVariant)
@@ -122,6 +127,7 @@ private fun TrendChart(
 ) {
     val colors = MaterialTheme.colorScheme
     val labelStyle = MaterialTheme.typography.labelSmall
+    val lineColor = metric.accent()
     val gridColor = colors.outlineVariant
     val chartHeight = 154.dp
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -148,8 +154,8 @@ private fun TrendChart(
                         Offset(inset + width * index / samples.lastIndex, inset + height * (1f - fraction))
                     }
                     if (point != null) {
-                        previous?.let { drawLine(metric.accent, it, point, strokeWidth = 2.dp.toPx()) }
-                        drawCircle(metric.accent, radius = 3.dp.toPx(), center = point)
+                        previous?.let { drawLine(lineColor, it, point, strokeWidth = 2.dp.toPx()) }
+                        drawCircle(lineColor, radius = 3.dp.toPx(), center = point)
                     }
                     previous = point
                 }
